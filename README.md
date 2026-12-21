@@ -35,7 +35,6 @@ With pinned workspaces, the pinned block always leads:
 
 - **Move to top on message**: send a user message in a session and its workspace moves to the front of the unpinned workspaces.
 - **Pin workspaces from the sidebar**: right-click a workspace row (or open its `…` menu) and choose **Pin workspace** / **Unpin workspace**, using the same pin icon and menu styling as session pinning. Pinned workspaces form the leading block in most-recently-pinned order; activity never reorders them, and unpinning leaves the workspace where it is.
-- **Slash commands**: `/pin-workspace [name or path]`, `/unpin-workspace [name or path]` and `/pinned-workspaces` manage pins from the chat input. Without an argument they target the current session's workspace.
 - **Tidy up on launch**: on every DSH launch, the pinned block is restored to the top and the most recently active unpinned workspace is placed first in the unpinned section.
 - **Stable under rapid messages**: reorders run serially in arrival order, so rapid consecutive messages settle on the last active workspace.
 - **Order only, no data changes**: workspace titles, session ownership, archive state and the official session pin state are untouched, and sessions inside a workspace keep their order. Pin state is stored by this plugin in its own profile file.
@@ -50,7 +49,7 @@ With pinned workspaces, the pinned block always leads:
 dsh plugin --profile <profile> add dsh-plugin-workspace-recency
 ```
 
-Replace `<profile>` with your profile name (for example `web` for the Web UI). The command installs this package into the profile directory and adds it to `dsh.profile.bundles` automatically; the bundled `cordis.patch.yml` inserts the plugin row directly into a standard DSH profile.
+Replace `<profile>` with your profile name (for example `web` for the Web UI). It installs this package into the profile directory and adds it to `dsh.profile.bundles` automatically; the bundled `cordis.patch.yml` inserts the plugin row directly into a standard DSH profile.
 
 To install the latest code straight from GitHub:
 
@@ -78,9 +77,8 @@ The plugin is enabled by default after installation and needs no configuration.
 
 1. Confirm the plugin is enabled under **Settings → Plugins**.
 2. **Pin a workspace**: right-click a workspace row in the sidebar (or open its `…` menu) and choose **Pin workspace**. The workspace moves to the top of the pinned block and shows the filled pin icon in the menu; choose **Unpin workspace** to release it.
-3. **Or use slash commands**: `/pin-workspace` pins the current session's workspace, `/pin-workspace <name or path>` targets another workspace, `/unpin-workspace` removes a pin, and `/pinned-workspaces` lists the pinned workspaces.
-4. Create or continue a session in an unpinned workspace and send a message; that workspace moves to the top of the unpinned section, right after the pinned block.
-5. To keep a manually dragged workspace order, disable the plugin under **Settings → Plugins**. The plugin keeps the current order, stops adjusting automatically, and keeps the saved pin list for when it is enabled again.
+3. Create or continue a session in an unpinned workspace and send a message; that workspace moves to the top of the unpinned section, right after the pinned block.
+4. To keep a manually dragged workspace order, disable the plugin under **Settings → Plugins**. The plugin keeps the current order, stops adjusting automatically, and keeps the saved pin list for when it is enabled again.
 
 ## Behavior rules
 
@@ -108,7 +106,7 @@ The plugin is enabled by default after installation and needs no configuration.
 - Host + Web client plugin: the browser half is the prebuilt lazy-CJS bundle `lib/client.js`; no build step is required after install
 - Zero third-party runtime dependencies
 - Requires the `workspaceRegistry` and `sessionController` services and the `session/event` listener from the DSH host
-- Optional host services: `profileContext` (where pins are stored), `connection` (pin HTTP route for the sidebar menu), `commands` (slash commands); without them the core auto-ordering still works
+- Optional host services: `profileContext` (where pins are stored) and `connection` (pin HTTP route for the sidebar menu); without them the core auto-ordering still works
 - The sidebar menu uses the official workspace context-menu target and the shared `react` platform module; the pin icons are inline SVG components
 
 ## Data & privacy
@@ -132,7 +130,7 @@ The plugin is enabled by default after installation and needs no configuration.
 **The Pin workspace item is missing from the workspace menu**
 
 - Make sure the Web UI is running and the client half loaded: the package must ship `lib/client.js` and the `dsh.client` declaration. Reload the page after installing or updating the plugin.
-- The menu opens immediately from cached state and refreshes in the background. While the first request is still pending the item shows the optimistic **Pin workspace** action; if a refresh times out or fails, the last cached state stays in use and the item is not hidden. Timeouts and non-abort failures fall back to the cached state; closing the menu aborts only that refresh. Failures while running a pin/unpin action appear as a failure notice. `WORKSPACE_RECENCY_PIN_FAILED` is logged only when the pin file cannot be read or written, or when reading the workspace list fails; normal query outcomes such as a missing or ambiguous workspace, an unowned session, a cancelled request or a 400/404/405/409 response do not write that log.
+- The menu opens immediately from cached state and refreshes in the background. While the first request is still pending the item shows the optimistic **Pin workspace** action; if a refresh times out or fails, the last cached state stays in use and the item is not hidden. Timeouts and non-abort failures fall back to the cached state; closing the menu aborts only that refresh. Failures while running a pin/unpin action appear as a failure notice. `WORKSPACE_RECENCY_PIN_FAILED` is logged only when the pin file cannot be read or written, or when reading the workspace list fails; normal request failures such as a missing workspace, a cancelled request or a 400/404/405/409 response do not write that log.
 
 **Plugin activation fails with `WORKSPACE_RECENCY_HOST_CAPABILITY_UNAVAILABLE`**
 
@@ -144,7 +142,7 @@ A one-off reorder or startup sync failed. Common causes are the startup summary 
 
 **`WORKSPACE_RECENCY_PIN_FAILED` appears in the logs**
 
-This warning is written only when the pin file could not be read or written, or when reading the workspace list failed while handling a pin operation. Normal query and request failures — a missing, ambiguous or unowned workspace, a cancelled operation, or a 400/404/405/409 response — are reported to the caller and do not produce this log entry. A missing pin file simply means no pinned workspaces; a malformed file is treated as empty with this warning. Fix or remove `workspace-recency-pins.json` in the profile directory, and if the warning persists check that the workspace list service is available.
+This warning is written only when the pin file could not be read or written, or when reading the workspace list failed while handling a pin operation. Normal request failures — a missing workspace, a cancelled operation, or a 400/404/405/409 response — are reported to the caller and do not produce this log entry. A missing pin file simply means no pinned workspaces; a malformed file is treated as empty with this warning. Fix or remove `workspace-recency-pins.json` in the profile directory, and if the warning persists check that the workspace list service is available.
 
 **Why didn't disabling bring back my previous order?**
 
@@ -166,19 +164,18 @@ npm test
 
 ### Project structure
 
-- `src/index.mjs` — Cordis host assembly entry, capability admission, optional pin store/route/command wiring.
+- `src/index.mjs` — Cordis host assembly entry, capability admission, optional pin store and pin-route wiring.
 - `src/recency.mjs` — event listener, startup sync (async read with timeout/cancel), serial write queue, pin operations and disposal.
-- `src/plan.mjs` — pure helpers for message checks, ownership, latest active selection, pin normalization, order-move planning and workspace query matching.
+- `src/plan.mjs` — pure helpers for message checks, ownership, latest active selection, pin normalization and order-move planning.
 - `src/pins.mjs` — atomic JSON pin store for the active profile directory.
 - `src/routes.mjs` — owner-only `/api/workspace-recency.pins` Fetch route handler.
-- `src/commands.mjs` — `/pin-workspace`, `/unpin-workspace`, `/pinned-workspaces` slash commands.
 - `src/errors.mjs` — plugin error class, fixed error codes and failure-log sanitization.
 - `lib/client.js` — hand-written DSH Web client bundle: workspace context-menu pin action with cached state and background refresh, inline SVG pin icons and localization; no build step.
 - `locale/zh.json` / `locale/en.json` — plugin title, description and detail-page routing.
 - `docs/DETAIL.zh.md` / `docs/DETAIL.md` — user-facing plugin detail pages.
 - `cordis.patch.yml` — generic DSH bundle patch layer.
 - `icon.svg` — plugin icon.
-- `test/` — offline test cases covering admission, events and startup sync, serial queue, pins, routes, commands, client bundle behavior, error sanitization and package-shape guards.
+- `test/` — offline test cases covering admission, events and startup sync, serial queue, pins, routes, client bundle behavior, error sanitization and package-shape guards.
 
 ## Project status
 
@@ -186,7 +183,7 @@ Status: Ready
 
 - Passed: in-package offline tests (`node --test`) and repository static checks (package shape and syntax).
 - Verified on a real DSH host: the earlier automatic workspace-reordering behavior (plugin loading, startup sync, sidebar reordering and disable cleanup).
-- Pending real-host verification: the new pin feature — sidebar context-menu UI, slash commands, the pin route and profile-directory pin persistence in a live host — is currently covered by offline controller, route and client-bundle tests only.
+- Pending real-host verification: the new pin feature — sidebar context-menu UI, the pin route and profile-directory pin persistence in a live host — is currently covered by offline controller, route and client-bundle tests only.
 
 ## Contributing
 

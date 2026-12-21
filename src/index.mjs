@@ -2,8 +2,8 @@
  * Cordis Host entry point for `dsh-plugin-workspace-recency`.
  *
  * Pure assembly (P2): admits the required Host capabilities, mounts the
- * runtime controller through `ctx.effect`, wires optional command, HTTP and
- * client-data capabilities, and tears everything down when the plugin is
+ * runtime controller through `ctx.effect`, wires the optional HTTP pin route
+ * and client pin store, and tears everything down when the plugin is
  * disabled or disposed. No mutable business state lives here.
  *
  * Cordis declarative `inject` keeps the plugin PENDING when a whole service is
@@ -12,7 +12,6 @@
  */
 import { join } from 'node:path';
 import { ERROR_CODES, WorkspaceRecencyError } from './errors.mjs';
-import { registerWorkspacePinCommands } from './commands.mjs';
 import { PIN_STORE_FILENAME, createFilePinStore } from './pins.mjs';
 import { createRecencyController } from './recency.mjs';
 import { PIN_ROUTE_PATH, createPinRouteHandler } from './routes.mjs';
@@ -109,17 +108,10 @@ export function apply(ctx) {
         }), 'workspace-recency: pin route');
       })
       : undefined;
-    const commandFiber = typeof ctx.inject === 'function'
-      ? ctx.inject(['commands'], (scope) => {
-        if (typeof scope.commands?.register !== 'function') return;
-        scope.effect(() => registerWorkspacePinCommands(scope.commands, controller), 'workspace-recency: commands');
-      })
-      : undefined;
     return () => {
       controller.dispose();
       if (typeof stop === 'function') stop();
       disposeFiber(routeFiber);
-      disposeFiber(commandFiber);
     };
   };
 

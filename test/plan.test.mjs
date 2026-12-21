@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  findMatchingWorkspaces,
   isHiddenSessionOrigin,
   isUserMessageEvent,
   latestActiveWorkspaceId,
@@ -173,23 +172,4 @@ test('planWorkspaceOrderMoves tolerates malformed, duplicated and single-workspa
   assert.deepEqual(planWorkspaceOrderMoves([null, 7, { id: 'x' }], [], 'x'), []);
   assert.deepEqual(planWorkspaceOrderMoves([{ id: 'w1' }, { id: 'w1' }], [], 'w1'), []);
   assert.deepEqual(planWorkspaceOrderMoves([{ id: 'w1' }], ['w1'], 'w1'), []);
-});
-
-test('findMatchingWorkspaces resolves id, path, title and reports duplicate titles', () => {
-  const list = [
-    { id: 'w1', title: 'Alpha', path: 'C:\\work\\alpha' },
-    { id: 'w2', title: 'Beta', path: 'C:\\work\\beta' },
-    { id: 'w3', title: 'Beta', path: 'C:\\work\\beta-two' },
-  ];
-  assert.deepEqual(findMatchingWorkspaces(list, 'w1').map((item) => item.id), ['w1']);
-  assert.deepEqual(findMatchingWorkspaces(list, 'C:\\work\\alpha').map((item) => item.id), ['w1']);
-  assert.deepEqual(findMatchingWorkspaces(list, 'c:\\work\\alpha').map((item) => item.id), ['w1']);
-  assert.deepEqual(findMatchingWorkspaces(list, 'Alpha').map((item) => item.id), ['w1']);
-  assert.deepEqual(findMatchingWorkspaces(list, 'alpha').map((item) => item.id), ['w1']);
-  assert.deepEqual(findMatchingWorkspaces(list, 'Beta').map((item) => item.id), ['w2', 'w3']);
-  assert.deepEqual(findMatchingWorkspaces(list, 'C:\\work\\beta-two').map((item) => item.id), ['w3']);
-  assert.deepEqual(findMatchingWorkspaces(list, '   '), []);
-  assert.deepEqual(findMatchingWorkspaces(list, 'missing'), []);
-  assert.deepEqual(findMatchingWorkspaces(null, 'alpha'), []);
-  assert.deepEqual(findMatchingWorkspaces([null, 42, { title: 'x' }], 'x'), []);
 });

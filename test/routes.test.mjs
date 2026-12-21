@@ -184,12 +184,11 @@ test('pin route rejects malformed bodies, unsupported methods and oversized ids'
   assert.deepEqual(await put.json(), { ok: false, status: 'method-not-allowed' });
 });
 
-test('apply wires the pin route and slash commands through optional services', async () => {
+test('apply wires the pin route and profile pin store through optional host services', async () => {
   assert.equal(name, 'workspace-recency');
   assert.deepEqual([...inject], ['workspaceRegistry', 'sessionController']);
   const profileDir = await mkdtemp(join(tmpdir(), 'workspace-recency-profile-'));
   const routes = [];
-  const commands = new Map();
   const injectedDeps = [];
   const order = [{ id: 'w1', sessionIds: ['s1'] }, { id: 'w2', sessionIds: ['s2'] }];
   const archived = [];
@@ -214,17 +213,10 @@ test('apply wires the pin route and slash commands through optional services', a
         },
       },
     },
-    commands: {
-      register(definition) {
-        commands.set(definition.name, definition);
-        return () => { commands.delete(definition.name); };
-      },
-    },
   };
   const teardown = [];
   const scope = {
     connection: services.connection,
-    commands: services.commands,
     effect(callback) {
       const dispose = callback();
       if (typeof dispose === 'function') teardown.push(dispose);
@@ -251,12 +243,11 @@ test('apply wires the pin route and slash commands through optional services', a
   try {
     apply(ctx);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.deepEqual(injectedDeps, [['connection'], ['commands']]);
+    assert.deepEqual(injectedDeps, [['connection']]);
     assert.equal(routes.length, 1);
     assert.equal(routes[0].path, PIN_ROUTE_PATH);
     assert.deepEqual(routes[0].methods, ['GET', 'POST']);
     assert.equal(routes[0].requestBody, 'buffered');
-    assert.deepEqual([...commands.keys()].sort(), ['pin-workspace', 'pinned-workspaces', 'unpin-workspace']);
     const response = await routes[0].fetch(post({ workspaceId: 'w2', pinned: true }));
     assert.equal(response.status, 200);
     assert.deepEqual(order.map((workspace) => workspace.id), ['w2', 'w1']);
@@ -267,7 +258,6 @@ test('apply wires the pin route and slash commands through optional services', a
       if (typeof stop === 'function') await stop();
     }
     assert.equal(routes.length, 0);
-    assert.equal(commands.size, 0);
   } finally {
     await rm(profileDir, { recursive: true, force: true });
   }

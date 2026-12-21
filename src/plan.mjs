@@ -166,31 +166,3 @@ export function planWorkspaceOrderMoves(workspaces, pinnedIds, targetId) {
   }
   return moves;
 }
-
-/**
- * Find workspaces matching a command query: exact id, then exact path, then
- * case-insensitive path, then exact title, then case-insensitive title.
- * Duplicate titles stay ambiguous so callers can ask for the full path.
- *
- * @param {readonly {id?: unknown, title?: unknown, path?: unknown}[]} workspaces - current registry list.
- * @param {string} query - user-supplied workspace name, path or id.
- * @returns {object[]} matching workspace rows, empty when none qualify.
- */
-export function findMatchingWorkspaces(workspaces, query) {
-  if (!Array.isArray(workspaces) || typeof query !== 'string') return [];
-  const text = query.trim();
-  if (text === '') return [];
-  const valid = workspaces.filter((workspace) => workspace !== null && typeof workspace === 'object'
-    && typeof workspace.id === 'string' && workspace.id !== '');
-  const byId = valid.filter((workspace) => workspace.id === text);
-  if (byId.length > 0) return byId;
-  const byPath = valid.filter((workspace) => workspace.path === text);
-  if (byPath.length > 0) return byPath;
-  const lower = text.toLowerCase();
-  const byPathInsensitive = valid.filter((workspace) => typeof workspace.path === 'string'
-    && workspace.path.toLowerCase() === lower);
-  if (byPathInsensitive.length > 0) return byPathInsensitive;
-  const byTitle = valid.filter((workspace) => workspace.title === text);
-  if (byTitle.length > 0) return byTitle;
-  return valid.filter((workspace) => typeof workspace.title === 'string' && workspace.title.toLowerCase() === lower);
-}

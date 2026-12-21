@@ -111,13 +111,12 @@ test('pin and unpin move workspaces to the pinned block and persist newest-first
   assert.deepEqual(host.ids(), ['w3', 'w1', 'w2']);
   assert.deepEqual(pinStore.state.saves, [['w3']]);
   assert.deepEqual(controller.getPinnedWorkspaceIds(), ['w3']);
-  assert.deepEqual(controller.listPinnedWorkspaces().map((item) => item.id), ['w3']);
 
   const second = await controller.pinWorkspace('w2');
   assert.equal(second.status, 'pinned');
   assert.deepEqual(host.ids(), ['w2', 'w3', 'w1']);
   assert.deepEqual(pinStore.state.ids, ['w2', 'w3']);
-  assert.deepEqual(controller.listPinnedWorkspaces().map((item) => item.id), ['w2', 'w3']);
+  assert.deepEqual(controller.getPinnedWorkspaceIds(), ['w2', 'w3']);
 
   const savesBefore = pinStore.state.saves.length;
   const repeat = await controller.pinWorkspace('w2');
@@ -211,7 +210,6 @@ test('stale pinned ids are ignored for ordering and pruned on the next save', as
   ], pinStore);
 
   assert.deepEqual(controller.getPinnedWorkspaceIds(), ['w2']);
-  assert.deepEqual(controller.listPinnedWorkspaces().map((item) => item.id), ['w2']);
 
   const result = await controller.pinWorkspace('w1');
   assert.equal(result.status, 'pinned');
@@ -285,8 +283,6 @@ test('disposed controllers refuse pin operations without warnings', async () => 
   assert.equal((await controller.pinWorkspace('w2')).status, 'unavailable');
   assert.equal((await controller.unpinWorkspace('w1')).status, 'unavailable');
   assert.deepEqual(controller.getPinnedWorkspaceIds(), []);
-  assert.deepEqual(controller.listPinnedWorkspaces(), []);
-  assert.equal(controller.resolveWorkspaceTarget('s1', '').status, 'unavailable');
   assert.deepEqual(failures, []);
 });
 

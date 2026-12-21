@@ -6,7 +6,6 @@
  */
 import { ERROR_CODES, describeFailure } from './errors.mjs';
 import {
-  findMatchingWorkspaces,
   isHiddenSessionOrigin,
   isUserMessageEvent,
   latestActiveWorkspaceId,
@@ -292,31 +291,6 @@ export function createRecencyController({
     });
   };
 
-  const resolveWorkspaceTarget = (sessionId, query) => {
-    if (disposed) return { status: 'unavailable' };
-    let workspaces;
-    try {
-      workspaces = workspaceRegistry.list();
-    } catch (error) {
-      report(ERROR_CODES.PIN_FAILED, error);
-      return { status: 'unavailable' };
-    }
-    if (!Array.isArray(workspaces)) return { status: 'unavailable' };
-    const text = typeof query === 'string' ? query.trim() : '';
-    if (text === '') {
-      const owner = ownerWorkspaceId(workspaces, sessionId);
-      if (owner === undefined) return { status: 'no-workspace' };
-      const workspace = workspaces.find((candidate) => candidate?.id === owner);
-      return workspace === undefined
-        ? { status: 'no-workspace' }
-        : { status: 'ok', workspace: workspaceView(workspace) };
-    }
-    const matches = findMatchingWorkspaces(workspaces, text);
-    if (matches.length === 0) return { status: 'not-found' };
-    if (matches.length > 1) return { status: 'ambiguous' };
-    return { status: 'ok', workspace: workspaceView(matches[0]) };
-  };
-
   const pinWorkspace = async (workspaceId, signal) => {
     if (disposed || typeof workspaceId !== 'string' || workspaceId === '') return { status: 'unavailable' };
     if (signal?.aborted === true) return { status: 'cancelled' };
@@ -403,25 +377,6 @@ export function createRecencyController({
     return normalizePinnedWorkspaceIds(workspaces, pinnedIds);
   };
 
-  const listPinnedWorkspaces = () => {
-    if (disposed) return [];
-    let workspaces;
-    try {
-      workspaces = workspaceRegistry.list();
-    } catch (error) {
-      report(ERROR_CODES.PIN_FAILED, error);
-      return [];
-    }
-    if (!Array.isArray(workspaces)) return [];
-    const byId = new Map();
-    for (const workspace of workspaces) {
-      if (workspace !== null && typeof workspace === 'object' && typeof workspace.id === 'string' && !byId.has(workspace.id)) {
-        byId.set(workspace.id, workspace);
-      }
-    }
-    return normalizePinnedWorkspaceIds(workspaces, pinnedIds).map((id) => workspaceView(byId.get(id)));
-  };
-
   const dispose = () => {
     if (disposed) return;
     disposed = true;
@@ -434,10 +389,8 @@ export function createRecencyController({
     start,
     onSessionEvent,
     dispose,
-    resolveWorkspaceTarget,
     pinWorkspace,
     unpinWorkspace,
     getPinnedWorkspaceIds,
-    listPinnedWorkspaces,
   };
 }

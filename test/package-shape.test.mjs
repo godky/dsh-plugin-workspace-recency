@@ -115,7 +115,7 @@ function checkReadme(text, language) {
     assert.match(text, /Add Plugin/iu, 'en README must document installing through the DSH plugin page');
     assert.match(text, /Settings → Plugins/u, 'en README must document enabling and disabling the plugin');
   }
-  assert.match(text, /node --test/u, `${language} README must document the test command`);
+  assert.match(text, /node --test/u, `${language} README must document how to run tests`);
   assert.match(text, /dsh plugin --profile \S+ add dsh-plugin-workspace-recency/u,
     `${language} README must document installing through dsh plugin add`);
 }
@@ -162,7 +162,7 @@ test('module boundaries keep host state in recency.mjs and pure planning in plan
     'plan.mjs must stay pure and deterministic');
 
   const files = readdirSync(join(pkgDir, 'src'));
-  assert.deepEqual(files.sort(), ['commands.mjs', 'errors.mjs', 'index.mjs', 'pins.mjs', 'plan.mjs', 'recency.mjs', 'routes.mjs']);
+  assert.deepEqual(files.sort(), ['errors.mjs', 'index.mjs', 'pins.mjs', 'plan.mjs', 'recency.mjs', 'routes.mjs']);
 });
 
 const CLIENT_SERVICE_PACKAGES = Object.freeze({
