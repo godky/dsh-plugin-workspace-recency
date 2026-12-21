@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320" viewBox="0 0 320 320" role="img" aria-label="Workspace recency: most active workspace first">
+  <defs>
+    <linearGradient id="recency-bg" x1="12%" y1="92%" x2="88%" y2="8%">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="55%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="288" height="288" rx="64" fill="url(#recency-bg)"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M160 108 V58"/>
+    <path d="M130 86 L160 56 L190 86"/>
+  </g>
+  <rect x="76" y="132" width="168" height="40" rx="12" fill="#FFFFFF"/>
+  <rect x="100" y="188" width="144" height="40" rx="12" fill="#FFFFFF" fill-opacity="0.62"/>
+  <rect x="124" y="244" width="120" height="40" rx="12" fill="#FFFFFF" fill-opacity="0.4"/>
+</svg>

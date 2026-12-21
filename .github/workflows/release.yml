@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish, in vX.Y.Z form (must match package.json)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: npm-publish-${{ github.event.inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    environment: CI
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Upgrade npm for Trusted Publishing
+        run: |
+          npm install -g npm@latest
+          npm --version
+
+      - name: Install and run tests
+        run: npm test
+
+      - name: Verify version matches package.json
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [ "$EVENT_NAME" = "push" ]; then
+            RELEASE_REF="$REF_NAME"
+          elif [ -n "${INPUT_VERSION:-}" ]; then
+            RELEASE_REF="$INPUT_VERSION"
+          else
+            RELEASE_REF="v${PKG_VERSION}"
+          fi
+          if [ "${RELEASE_REF#v}" = "$RELEASE_REF" ]; then
+            echo "::error::Version ref '$RELEASE_REF' must start with 'v' (expected vX.Y.Z)"
+            exit 1
+          fi
+          RELEASE_VERSION="${RELEASE_REF#v}"
+          if ! printf '%s' "$RELEASE_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$'; then
+            echo "::error::Version '$RELEASE_VERSION' is not a valid X.Y.Z version"
+            exit 1
+          fi
+          if [ "$RELEASE_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::Version mismatch: '$RELEASE_REF' does not match package.json version '$PKG_VERSION'"
+            exit 1
+          fi
+          echo "Version v${RELEASE_VERSION} matches package.json."
+
+      - name: Publish to npm
+        run: npm publish --provenance --access public

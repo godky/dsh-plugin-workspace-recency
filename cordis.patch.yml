@@ -1,0 +1,4 @@
+# DSH bundle 补丁层：标准 DSH profile 引入本包后直接插入插件行。
+- insert:
+    - id: workspace-recency
+      name: 'dsh-plugin-workspace-recency'

@@ -1,0 +1,54 @@
+{
+  "name": "dsh-plugin-workspace-recency",
+  "version": "0.1.2",
+  "type": "module",
+  "license": "MIT",
+  "author": "godky",
+  "description": "Move the workspace of the most recently active session to the front of the DSH workspace list",
+  "icon": "./icon.svg",
+  "engines": {
+    "dsh": ">=0.3.0-rc.2"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "src",
+    "docs",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/godky/dsh-plugin-workspace-recency"
+  },
+  "homepage": "https://github.com/godky/dsh-plugin-workspace-recency",
+  "bugs": {
+    "url": "https://github.com/godky/dsh-plugin-workspace-recency/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-host-plugin",
+    "workspace",
+    "recency",
+    "session",
+    "sidebar"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
