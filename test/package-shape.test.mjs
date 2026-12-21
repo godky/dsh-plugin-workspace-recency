@@ -82,7 +82,8 @@ function checkDetailPage(locale, language) {
 
 function checkReadme(text) {
   assert.match(text, /^状态：可用$/mu, 'README must declare 状态：可用');
-  assert.match(text, /真实.*宿主.*尚未实测|尚未实测/u, 'README must state the real-host verification boundary');
+  assert.match(text, /真实\s*DSH\s*宿主.*实测通过/u, 'README must state real-host verification passed');
+  assert.doesNotMatch(text, /尚未实测/u, 'README must not keep the stale unverified caveat');
   assert.doesNotMatch(text, /停用本插件[^。\n]*恢复(?:宿主)?原有(?:的)?工作区顺序/u,
     'README must not promise restoring the original order on disable');
   assert.match(text, /node --test/u, 'README must document the test command');

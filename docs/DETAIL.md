@@ -1,12 +1,13 @@
 # Recent Workspace First
 
-Automatically moves the workspace with your most recently active session to the top of the sidebar workspace list.
+When you have a lot of workspaces, the one you are actually using sinks to the bottom of the list. This plugin keeps the workspace with your most recent session activity at the top of the sidebar automatically.
 
 ## Features
 
-- Send a message in a session and its workspace moves to the front of the workspace list.
-- On every DSH launch, the workspace with the latest user session activity is placed first.
-- Only the workspace order changes; sessions inside each workspace keep their existing order and content. Disabling the plugin stops automatic adjustment and keeps the current workspace order.
+- **Move to top on message**: send a message in a session and its workspace moves to the front of the workspace list.
+- **Tidy up on launch**: on every DSH launch, the workspace with the latest user session activity is placed first.
+- **Order only**: sessions inside each workspace keep their existing order and content, and workspace titles, archive state and pinned state are untouched. Disabling the plugin stops automatic adjustment and keeps the current workspace order.
+- **Fail quietly**: if automatic adjustment fails, it only writes a log entry and does not get in your way.
 
 ## Usage
 
