@@ -1,16 +1,18 @@
 # Recent Workspace First
 
-When you have a lot of workspaces, the one you are actually using sinks to the bottom of the list. This plugin keeps the workspace with your most recent session activity at the top of the sidebar automatically.
+Keeps your most recently active workspace at the top of the sidebar, and pins favorite workspaces in a fixed top section.
 
 ## Features
 
-- **Move to top on message**: send a message in a session and its workspace moves to the front of the workspace list.
-- **Tidy up on launch**: on every DSH launch, the workspace with the latest user session activity is placed first.
-- **Order only**: sessions inside each workspace keep their existing order and content, and workspace titles, archive state and pinned state are untouched. Disabling the plugin stops automatic adjustment and keeps the current workspace order.
-- **Fail quietly**: if automatic adjustment fails, it only writes a log entry and does not get in your way.
+- **Move to top on message**: send a user message in a workspace and it moves to the front of the unpinned workspaces.
+- **Pin workspaces**: right-click a workspace row (or use its "..." menu) and choose **Pin workspace**; pinned workspaces always lead the list in most-recently-pinned order, with the official pin icon. **Unpin workspace** releases them.
+- **Slash commands**: `/pin-workspace`, `/unpin-workspace` and `/pinned-workspaces` manage pins from the chat input.
+- **Tidy up on launch**: every DSH launch restores the pinned section and moves the most recently active unpinned workspace forward.
+- **Order only**: sessions inside each workspace, workspace titles and archive state stay untouched. Disabling stops automatic adjustment and keeps the order; pins stay saved for the next enable.
 
 ## Usage
 
-1. Make sure the plugin is enabled under Settings → Plugins (it is enabled by default after installation).
-2. Create or continue a session in a workspace and send a message; that workspace moves to the top of the list.
-3. To keep a manually dragged workspace order, disable this plugin under Settings → Plugins. The current order stays as is; if you re-enable it, the workspace moves to the front again on your next message or the next launch.
+1. Make sure the plugin is enabled under Settings → Plugins.
+2. Right-click a workspace row (or open its "..." menu) and choose Pin workspace / Unpin workspace. Optionally use `/pin-workspace [name or path]`, `/unpin-workspace [name or path]`, or `/pinned-workspaces`.
+3. A message in an unpinned workspace moves it to the top of the unpinned section; messages in a pinned workspace do not change the pinned order.
+4. To keep a manually dragged order, disable the plugin under Settings → Plugins.

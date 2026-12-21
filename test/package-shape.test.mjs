@@ -10,6 +10,8 @@ const patchText = readFileSync(join(pkgDir, 'cordis.patch.yml'), 'utf8');
 const localeEn = JSON.parse(readFileSync(join(pkgDir, 'locale/en.json'), 'utf8'));
 const localeZh = JSON.parse(readFileSync(join(pkgDir, 'locale/zh.json'), 'utf8'));
 const readmeText = readFileSync(join(pkgDir, 'README.md'), 'utf8');
+const readmeZhText = readFileSync(join(pkgDir, 'README.zh.md'), 'utf8');
+const clientText = readFileSync(join(pkgDir, manifest.exports['./client']), 'utf8');
 
 function checkManifest(pkg) {
   assert.equal(pkg.name, 'dsh-plugin-workspace-recency');
@@ -26,13 +28,22 @@ function checkManifest(pkg) {
     assert.equal(pkg.scripts?.[script], undefined, `must not declare install-time script ${script}`);
   }
   assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml');
-  assert.equal(pkg.dsh?.client, undefined, 'this plugin is host-only and must not declare a browser half');
+  assert.equal(pkg.dsh?.client?.platform, 'web', 'client half must target the web platform');
+  assert.ok(Array.isArray(pkg.dsh?.client?.inject) && pkg.dsh.client.inject.length > 0,
+    'client declaration must list its package edges');
+  for (const edge of pkg.dsh?.client?.inject ?? []) {
+    assert.match(edge, /^@deepseek-ai\/dsh-client-[a-z0-9-]+$/u, `client inject edge ${edge} must name a client package row`);
+  }
+  assert.equal(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-primitives'), false,
+    'client declaration must not request ui-primitives; icons are inlined');
+  assert.equal(pkg.keywords?.includes('dsh-host-plugin'), false, 'keywords must not claim the package is host-only');
   for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'bundledDependencies', 'bundleDependencies']) {
     assert.equal(Object.keys(pkg[field] ?? {}).length, 0, `package must not declare ${field}`);
   }
   assert.equal(pkg.main, './src/index.mjs');
-  assert.deepEqual(Object.keys(pkg.exports ?? {}).sort(), ['.', './icon', './locale/*.json', './package.json']);
+  assert.deepEqual(Object.keys(pkg.exports ?? {}).sort(), ['.', './client', './icon', './locale/*.json', './package.json']);
   assert.equal(pkg.exports['.'], './src/index.mjs');
+  assert.equal(pkg.exports['./client'], './lib/client.js', 'exports ./client must point to ./lib/client.js');
   assert.equal(pkg.exports['./package.json'], './package.json');
   assert.equal(pkg.exports['./icon'], './icon.svg');
   assert.equal(pkg.exports['./locale/*.json'], './locale/*.json');
@@ -41,11 +52,12 @@ function checkManifest(pkg) {
   assert.equal(pkg.homepage, 'https://github.com/godky/dsh-plugin-workspace-recency');
   assert.match(pkg.bugs?.url ?? '', /^https:\/\/github\.com\/godky\/dsh-plugin-workspace-recency\/issues$/u);
   assert.ok(Array.isArray(pkg.keywords) && pkg.keywords.length > 0, 'keywords must be present');
-  for (const required of ['src', 'docs', 'locale', 'icon.svg', 'cordis.patch.yml', 'README.md', 'CHANGELOG.md', 'LICENSE']) {
+  for (const required of ['src', 'lib/client.js', 'docs', 'locale', 'icon.svg', 'cordis.patch.yml', 'README.md', 'README.zh.md', 'CHANGELOG.md', 'LICENSE']) {
     assert.ok(Array.isArray(pkg.files) && pkg.files.includes(required), `files must include ${required}`);
     assert.ok(existsSync(join(pkgDir, required)), `declared file ${required} must exist`);
   }
   assert.equal(existsSync(join(pkgDir, pkg.main)), true, 'main entry must exist');
+  assert.equal(existsSync(join(pkgDir, pkg.exports['./client'])), true, 'client bundle must exist');
 }
 
 function checkPatchLayer(text) {
@@ -78,19 +90,34 @@ function checkDetailPage(locale, language) {
   assert.ok(content.length <= 1500, `${language} detail page should fit one screen`);
   assert.match(content, /## (?:主要功能|Features)/u);
   assert.match(content, /## (?:使用方式|Usage)/u);
+  assert.match(content, /置顶|\bpin(?:ned)?\b/iu, `${language} detail page must document workspace pinning`);
 }
 
-function checkReadme(text) {
-  assert.match(text, /^状态：可用$/mu, 'README must declare 状态：可用');
-  assert.match(text, /真实\s*DSH\s*宿主.*实测通过/u, 'README must state real-host verification passed');
-  assert.doesNotMatch(text, /尚未实测/u, 'README must not keep the stale unverified caveat');
-  assert.doesNotMatch(text, /停用本插件[^。\n]*恢复(?:宿主)?原有(?:的)?工作区顺序/u,
-    'README must not promise restoring the original order on disable');
-  assert.match(text, /node --test/u, 'README must document the test command');
+function checkReadme(text, language) {
+  if (language === 'zh') {
+    assert.match(text, /^状态：可用$/mu, 'zh README must declare 状态：可用');
+    assert.match(text, /真实\s*DSH\s*宿主.*实测通过/u, 'zh README must state real-host verification passed');
+    assert.match(text, /尚待真实宿主验证/u, 'zh README must contain 尚待真实宿主验证 for the pin feature');
+    assert.doesNotMatch(text, /尚未实测/u, 'zh README must not keep the stale unverified caveat');
+    assert.doesNotMatch(text, /停用本插件[^。\n]*恢复(?:宿主)?原有(?:的)?工作区顺序/u,
+      'zh README must not promise restoring the original order on disable');
+    assert.match(text, /添加插件/u, 'zh README must document installing through the DSH plugin page');
+    assert.match(text, /设置 → 插件/u, 'zh README must document enabling and disabling the plugin');
+  } else {
+    assert.match(text, /^Status: Ready$/mu, 'en README must declare Status: Ready');
+    assert.match(text, /verified[^\n]*real\s+DSH\s+host|real\s+DSH\s+host[^\n]*verified/iu,
+      'en README must state real-host verification passed');
+    assert.match(text, /Pending real-host verification[^\n]*pin/iu,
+      'en README must contain Pending real-host verification for the pin feature');
+    assert.doesNotMatch(text, /not yet tested|尚未实测/iu, 'en README must not keep the stale unverified caveat');
+    assert.doesNotMatch(text, /disabl\w+[^.\n]*restor\w*[^.\n]*original workspace order/iu,
+      'en README must not promise restoring the original order on disable');
+    assert.match(text, /Add Plugin/iu, 'en README must document installing through the DSH plugin page');
+    assert.match(text, /Settings → Plugins/u, 'en README must document enabling and disabling the plugin');
+  }
+  assert.match(text, /node --test/u, `${language} README must document the test command`);
   assert.match(text, /dsh plugin --profile \S+ add dsh-plugin-workspace-recency/u,
-    'README must document installing through dsh plugin add');
-  assert.match(text, /添加插件/u, 'README must document installing through the DSH plugin page');
-  assert.match(text, /设置 → 插件/u, 'README must document enabling and disabling the plugin');
+    `${language} README must document installing through dsh plugin add`);
 }
 
 function checkLogBoundary(indexText, recencyText) {
@@ -112,7 +139,8 @@ function keyTree(obj, prefix = '') {
 test('package manifest, files, and locale parity satisfy bundle closure and P10 rules', () => {
   checkManifest(manifest);
   assert.deepEqual(keyTree(localeEn), keyTree(localeZh));
-  checkReadme(readmeText);
+  checkReadme(readmeText, 'en');
+  checkReadme(readmeZhText, 'zh');
   checkDetailPage(localeZh, 'zh');
   checkDetailPage(localeEn, 'en');
 });
@@ -134,7 +162,51 @@ test('module boundaries keep host state in recency.mjs and pure planning in plan
     'plan.mjs must stay pure and deterministic');
 
   const files = readdirSync(join(pkgDir, 'src'));
-  assert.deepEqual(files.sort(), ['errors.mjs', 'index.mjs', 'plan.mjs', 'recency.mjs']);
+  assert.deepEqual(files.sort(), ['commands.mjs', 'errors.mjs', 'index.mjs', 'pins.mjs', 'plan.mjs', 'recency.mjs', 'routes.mjs']);
+});
+
+const CLIENT_SERVICE_PACKAGES = Object.freeze({
+  contextMenus: '@deepseek-ai/dsh-client-ui-context-menu',
+  slots: '@deepseek-ai/dsh-client-ui-renderer',
+  locale: '@deepseek-ai/dsh-client-locale',
+});
+
+function checkClientEdges(pkg, text) {
+  const match = /var inject = \[([^\]]*)\]/u.exec(text);
+  assert.ok(match, 'client bundle must declare its Cordis inject list');
+  const services = [...match[1].matchAll(/'([^']+)'/gu)].map((entry) => entry[1]).sort();
+  assert.deepEqual(services, ['contextMenus', 'locale', 'slots'],
+    'client bundle must inject exactly contextMenus, slots and locale');
+  const expectedEdges = services.map((service) => {
+    const edge = CLIENT_SERVICE_PACKAGES[service];
+    assert.ok(edge, `client service ${service} must map to a package edge`);
+    return edge;
+  }).sort();
+  assert.deepEqual([...pkg.dsh.client.inject].sort(), expectedEdges,
+    'dsh.client.inject must list the package providers for contextMenus, slots and locale');
+}
+
+test('client declaration package edges correspond to contextMenus, slots and locale injections', () => {
+  checkClientEdges(manifest, clientText);
+});
+
+test('client bundle is a self-contained DSH lazy-CJS registration using only shared platform modules', () => {
+  const clientPath = join(pkgDir, manifest.exports['./client']);
+  assert.equal(existsSync(clientPath), true, 'client bundle must exist');
+  const text = readFileSync(clientPath, 'utf8');
+  assert.match(text, /window\.__ModuleLoader__\.load\(\{/u, 'client bundle must register through the DSH module loader');
+  assert.match(text, /id:\s*'dsh-plugin-workspace-recency'/u, 'client bundle registration id must equal the package name');
+  assert.match(text, /factory:\s*\(require\)\s*=>/u, 'client bundle must export one factory');
+  const requires = [...text.matchAll(/require\(\s*(['"])([^'"]+)\1\s*\)/gu)].map((match) => match[2]);
+  assert.deepEqual(requires, ['react'],
+    'client bundle may only require shared baseline platform modules');
+  assert.doesNotMatch(text, /dsh-client-ui-primitives/u,
+    'client bundle must inline its SVG pin icons instead of requiring ui-primitives');
+  assert.match(text, /viewBox:\s*'0 0 16 16'/u, 'client bundle must render inline SVG pin icons');
+  assert.doesNotMatch(text, /from\s+['"]\.\.?\/|import\s*\(/u, 'client bundle must not load relative chunks or imports');
+  assert.match(text, /target:\s*'workspace'/u, 'client bundle must contribute to the workspace context menu');
+  assert.match(text, /observe:\s*function/u, 'client bundle must expose reactive menu observation');
+  assert.match(text, /api\/workspace-recency\.pins/u, 'client bundle must use the document-relative pin route');
 });
 
 test('P9 mutation proof: package-shape guards fail when violated', () => {
@@ -145,7 +217,33 @@ test('P9 mutation proof: package-shape guards fail when violated', () => {
   assert.throws(() => checkManifest({ ...manifest, peerDependencies: { '@scope/other-bundle': 'workspace:*' } }),
     /peerDependencies/u);
   assert.throws(() => checkManifest({ ...manifest, dependencies: { 'left-pad': '1.0.0' } }), /dependencies/u);
-  assert.throws(() => checkManifest({ ...manifest, dsh: { ...manifest.dsh, client: { platform: 'web' } } }), /host-only/u);
+  assert.throws(() => checkManifest({ ...manifest, dsh: { ...manifest.dsh, client: { ...manifest.dsh.client, platform: 'node' } } }),
+    /web platform/u);
+  assert.throws(() => checkManifest({ ...manifest, dsh: { ...manifest.dsh, client: undefined } }), /web platform/u);
+  assert.throws(() => checkManifest({ ...manifest, dsh: { ...manifest.dsh, client: { platform: 'web', inject: ['bad edge'] } } }),
+    /inject edge/u);
+  assert.throws(() => checkManifest({ ...manifest, dsh: { ...manifest.dsh, client: {
+    ...manifest.dsh.client, inject: [...manifest.dsh.client.inject, '@deepseek-ai/dsh-client-ui-primitives'],
+  } } }), /ui-primitives/u);
+  assert.throws(() => checkManifest({ ...manifest, keywords: [...manifest.keywords, 'dsh-host-plugin'] }), /host-only/u);
+  assert.throws(() => checkClientEdges({
+    ...manifest,
+    dsh: { ...manifest.dsh, client: {
+      ...manifest.dsh.client,
+      inject: manifest.dsh.client.inject.filter((edge) => edge !== '@deepseek-ai/dsh-client-ui-renderer'),
+    } },
+  }, clientText), /providers for contextMenus, slots and locale/u);
+  assert.throws(() => checkReadme(readmeText.replace('Pending real-host verification', 'Covered elsewhere'), 'en'),
+    /Pending real-host verification/u);
+  assert.throws(() => checkReadme(readmeZhText.replace('尚待真实宿主验证', '已验证'), 'zh'),
+    /尚待真实宿主验证/u);
+  assert.throws(() => checkManifest({ ...manifest, exports: { ...manifest.exports, './client': './lib/missing.js' } }),
+    /exports \.\/client|client bundle must exist/u);
+  assert.throws(() => checkManifest({ ...manifest, exports: { ...manifest.exports, './client': undefined } }), /\.\/client/u);
+  assert.throws(() => checkManifest({ ...manifest, files: manifest.files.filter((file) => file !== 'lib/client.js') }),
+    /lib\/client\.js/u);
+  assert.throws(() => checkManifest({ ...manifest, files: manifest.files.filter((file) => file !== 'README.zh.md') }),
+    /README\.zh\.md/u);
   assert.throws(() => checkPatchLayer(patchText.replace('- insert:',
     "- insert:\n    - id: gate\n      name: cordis:group\n      group: true\n      inject: { someService: true }")),
   /directly insert/u);
@@ -154,8 +252,11 @@ test('P9 mutation proof: package-shape guards fail when violated', () => {
   assert.throws(() => checkPatchLayer(`${patchText}- insert:\n    - id: extra\n      name: 'extra'\n`), /exactly one/u);
   assert.throws(() => checkDetailPage({ meta: { ...localeZh.meta, detail: 'README.md' } }, 'zh'), /README\.md/u);
   assert.throws(() => checkDetailPage({ meta: { ...localeZh.meta, title: 'Wrong' } }, 'zh'), /strictly equal/u);
-  assert.throws(() => checkReadme(readmeText.replace('状态：可用', '状态：规划')), /状态：可用/u);
-  assert.throws(() => checkReadme(`${readmeText}\n停用本插件即可恢复宿主原有工作区顺序`), /must not promise/u);
+  assert.throws(() => checkReadme(readmeText.replace('Status: Ready', 'Status: Planned'), 'en'), /Status: Ready/u);
+  assert.throws(() => checkReadme(`${readmeText}\nDisabling the plugin restores the original workspace order.`, 'en'),
+    /must not promise/u);
+  assert.throws(() => checkReadme(readmeZhText.replace('状态：可用', '状态：规划'), 'zh'), /状态：可用/u);
+  assert.throws(() => checkReadme(`${readmeZhText}\n停用本插件即可恢复宿主原有工作区顺序`, 'zh'), /must not promise/u);
   const indexText = readFileSync(join(pkgDir, 'src', 'index.mjs'), 'utf8');
   const recencyText = readFileSync(join(pkgDir, 'src', 'recency.mjs'), 'utf8');
   assert.throws(() => checkLogBoundary(indexText.replaceAll('archivedSessionIds', 'archived'), recencyText), /archivedSessionIds/u);

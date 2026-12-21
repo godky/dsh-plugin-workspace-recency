@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Recent Workspace First",
-    "description": "Automatically moves the workspace of your most recently active session to the front of the workspace list.",
+    "description": "Automatically moves the workspace of your most recently active session to the front of the workspace list, and pins favorite workspaces to the top from the sidebar menu.",
     "detail": "docs/DETAIL.md"
   }
 }

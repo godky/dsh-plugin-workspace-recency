@@ -3,6 +3,7 @@
 export const ERROR_CODES = Object.freeze({
   HOST_CAPABILITY_UNAVAILABLE: 'WORKSPACE_RECENCY_HOST_CAPABILITY_UNAVAILABLE',
   REORDER_FAILED: 'WORKSPACE_RECENCY_REORDER_FAILED',
+  PIN_FAILED: 'WORKSPACE_RECENCY_PIN_FAILED',
 });
 
 /** Upper bound for one sanitized failure message written to Host logs. */
@@ -16,12 +17,20 @@ const WINDOWS_PATH = /\b[A-Za-z]:[\\/][^\s"'`<>()[\]{}]*/gu;
 const UNC_PATH = /\\\\[^\s"'`<>()[\]{}]+/gu;
 const ABSOLUTE_PATH = /(^|[\s(=:'"`[,;])\/[^\s"'`<>()[\]{}]+/gu;
 const RELATIVE_PATH = /(^|[\s(=:'"`[,;])(?:~|\.{1,2})?[^\s"'`<>()[\]{}]*[\\/][^\s"'`<>()[\]{}]*/gu;
+/** Error names kept only when they are a bounded plain identifier. */
+const SAFE_FAILURE_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
+/** Non-global copies for the failure-name opaque-identifier guard. */
+const NAME_UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/iu;
+const NAME_LONG_HEX = /\b[0-9a-f]{16,}\b/iu;
+const NAME_OPAQUE_ID = /\b(?=[A-Za-z0-9_-]{16,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+\b/u;
 
 function normalizeFailureName(value) {
   if (typeof value !== 'string') return 'Error';
-  const text = value.replace(/[\u0000-\u001f\u007f]+/gu, ' ').trim();
-  if (text === '') return 'Error';
-  return text.length > MAX_FAILURE_NAME_LENGTH ? text.slice(0, MAX_FAILURE_NAME_LENGTH) : text;
+  const text = value.trim();
+  if (text === '' || text.length > MAX_FAILURE_NAME_LENGTH) return 'Error';
+  if (!SAFE_FAILURE_NAME.test(text)) return 'Error';
+  if (NAME_UUID.test(text) || NAME_LONG_HEX.test(text) || NAME_OPAQUE_ID.test(text)) return 'Error';
+  return text;
 }
 
 /**
@@ -53,8 +62,9 @@ export function sanitizeFailureMessage(value) {
 
 /**
  * Turn any thrown value into the fixed failure record passed to the log sink.
- * Unknown exceptions stay identifiable by their `name`; only the message is
- * redacted and length-limited.
+ * Unknown exceptions stay identifiable by their `name` when that name is a
+ * bounded plain identifier free of paths and opaque identifiers; otherwise
+ * the name falls back to `Error`. The message is redacted and length-limited.
  *
  * @param {unknown} error - caught exception.
  * @param {string} code - one of {@link ERROR_CODES}.

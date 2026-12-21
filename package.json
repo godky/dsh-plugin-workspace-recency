@@ -4,7 +4,7 @@
   "type": "module",
   "license": "MIT",
   "author": "godky",
-  "description": "Move the workspace of the most recently active session to the front of the DSH workspace list",
+  "description": "Move the workspace of the most recently active session to the front of the DSH workspace list, with workspace pinning",
   "icon": "./icon.svg",
   "engines": {
     "dsh": ">=0.3.0-rc.2"
@@ -15,17 +15,20 @@
   "main": "./src/index.mjs",
   "exports": {
     ".": "./src/index.mjs",
+    "./client": "./lib/client.js",
     "./package.json": "./package.json",
     "./icon": "./icon.svg",
     "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "src",
+    "lib/client.js",
     "docs",
     "locale",
     "icon.svg",
     "cordis.patch.yml",
     "README.md",
+    "README.zh.md",
     "CHANGELOG.md",
     "LICENSE"
   ],
@@ -40,15 +43,23 @@
   "keywords": [
     "dsh",
     "dsh-plugin",
-    "dsh-host-plugin",
     "workspace",
     "recency",
+    "pin",
     "session",
     "sidebar"
   ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-renderer"
+      ]
     }
   }
 }

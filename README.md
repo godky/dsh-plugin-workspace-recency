@@ -1,162 +1,199 @@
 # dsh-plugin-workspace-recency
 
-**最近活跃的工作区，自动排到最前面。**
-*Move the workspace of your most recently active session to the top of the DSH workspace list.*
+**Your most recently active workspace, always first — and the ones you pin, always on top.**
+*Moves the workspace of your most recently active session to the top of the DSH workspace list, and lets you pin workspaces from the sidebar.*
+
+**English** | [简体中文](README.zh.md)
 
 [![CI](https://github.com/godky/dsh-plugin-workspace-recency/actions/workflows/ci.yml/badge.svg)](https://github.com/godky/dsh-plugin-workspace-recency/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/dsh-plugin-workspace-recency.svg)](https://www.npmjs.com/package/dsh-plugin-workspace-recency)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-工作区一多，最近在用的那个总是沉到列表底部。这个插件监听你的会话活动：在哪个工作区发了消息，就把哪个工作区自动挪到侧边栏工作区列表第一位；每次启动 DSH 时，也会按最近的用户会话活动整理一次。无需配置，安装即用。
+When you have a lot of workspaces, the one you are actually using sinks to the bottom of the list. This plugin watches your session activity: send a message in a workspace and it automatically moves that workspace to the top of the sidebar workspace list; on every DSH launch, it also sorts once by the most recent user session activity. You can also pin workspaces so they stay in a fixed top block no matter how active other workspaces are. No configuration required — install and go.
 
-> 只调整工作区列表顺序，不改动你的工作区、会话与消息数据。
+> It only changes the order of the workspace list. Your workspaces, sessions and messages stay untouched.
 
-## 效果
+## What it looks like
 
-| 顺序 | 使用前 | 在「最近在用的项目」发消息后 |
+| Order | Before | After sending a message in "current-project" |
 | --- | --- | --- |
-| 1 | 旧项目 A | **最近在用的项目** |
-| 2 | 旧项目 B | 旧项目 A |
-| 3 | **最近在用的项目** | 旧项目 B |
-| 4 | 旧项目 C | 旧项目 C |
+| 1 | Old project A | **current-project** |
+| 2 | Old project B | Old project A |
+| 3 | **current-project** | Old project B |
+| 4 | Old project C | Old project C |
 
-## 功能特性
+With pinned workspaces, the pinned block always leads:
 
-- **发消息即置顶**：在某个工作区的会话里发送用户消息，该工作区自动移到列表首位。
-- **启动自动整理**：每次启动 DSH，按各工作区最近一次用户会话活动时间，把最活跃的工作区排到最前面。
-- **快节奏也不乱**：连续快速发送消息时，重排按到达顺序串行执行，最终停留在最后活跃的工作区。
-- **只排序，不动数据**：不修改工作区标题、会话归属、归档或置顶状态，也不改变工作区内的会话排序。
-- **失败不打扰**：单次重排或启动同步失败只记录脱敏日志，不影响 DSH 与其他会话操作。
-- **零依赖，纯宿主插件**：不引入第三方运行时依赖，不包含浏览器端代码，不修改 DSH 本体。
+| Order | Workspaces | Pinned? |
+| --- | --- | --- |
+| 1 | Pinned project B | pinned |
+| 2 | Pinned project A | pinned (pinned earlier) |
+| 3 | **current-project** | unpinned, active |
+| 4 | Old project C | unpinned |
 
-## 安装
+## Features
 
-### 通过 DSH 命令行（推荐）
+- **Move to top on message**: send a user message in a session and its workspace moves to the front of the unpinned workspaces.
+- **Pin workspaces from the sidebar**: right-click a workspace row (or open its `…` menu) and choose **Pin workspace** / **Unpin workspace**, using the same pin icon and menu styling as session pinning. Pinned workspaces form the leading block in most-recently-pinned order; activity never reorders them, and unpinning leaves the workspace where it is.
+- **Slash commands**: `/pin-workspace [name or path]`, `/unpin-workspace [name or path]` and `/pinned-workspaces` manage pins from the chat input. Without an argument they target the current session's workspace.
+- **Tidy up on launch**: on every DSH launch, the pinned block is restored to the top and the most recently active unpinned workspace is placed first in the unpinned section.
+- **Stable under rapid messages**: reorders run serially in arrival order, so rapid consecutive messages settle on the last active workspace.
+- **Order only, no data changes**: workspace titles, session ownership, archive state and the official session pin state are untouched, and sessions inside a workspace keep their order. Pin state is stored by this plugin in its own profile file.
+- **Quiet on failure**: a failed reorder, startup sync or pin-store operation only writes a sanitized log entry; it never blocks DSH or other session operations.
+- **Zero dependencies, host + client**: no third-party runtime dependencies, no changes to DSH itself, and the browser bundle ships ready to use (`lib/client.js`, no build step).
+
+## Installation
+
+### Via the DSH CLI (recommended)
 
 ```sh
 dsh plugin --profile <profile> add dsh-plugin-workspace-recency
 ```
 
-把 `<profile>` 换成要安装的 profile 名称（例如 Web 界面使用的 `web`）。该命令会在 profile 目录中安装本包并自动加入 `dsh.profile.bundles`；包内自带的 `cordis.patch.yml` 会直接把插件行插入标准 DSH profile。
+Replace `<profile>` with your profile name (for example `web` for the Web UI). The command installs this package into the profile directory and adds it to `dsh.profile.bundles` automatically; the bundled `cordis.patch.yml` inserts the plugin row directly into a standard DSH profile.
 
-也可以直接从 GitHub 安装最新代码：
+To install the latest code straight from GitHub:
 
 ```sh
 dsh plugin --profile <profile> add github:godky/dsh-plugin-workspace-recency
 ```
 
-### 通过 DSH 界面
+### Via the DSH UI
 
-1. 启动 DSH，打开侧栏的「插件」入口（或「设置 → 插件管理」）。
-2. 点击页头的「添加插件」。
-3. 输入包名 `dsh-plugin-workspace-recency`，确认安装。
+1. Start DSH and open **Plugins** in the sidebar (or **Settings → Plugin Management**).
+2. Click **Add Plugin** in the page header.
+3. Enter the package name `dsh-plugin-workspace-recency` and confirm.
 
-安装完成后重启 DSH 使插件生效。
+Restart DSH after installation to activate the plugin.
 
-### 卸载
+### Uninstall
 
 ```sh
 dsh plugin --profile <profile> remove dsh-plugin-workspace-recency
 ```
 
-## 使用方式
+## Usage
 
-安装后默认启用，无需任何配置。
+The plugin is enabled by default after installation and needs no configuration.
 
-1. 在「设置 → 插件」中确认已启用本插件（安装后默认启用）。
-2. 正常在工作区中新建或继续会话并发送消息，该工作区会自动出现在列表最前面。
-3. 如需保留手动拖动的工作区顺序，可在「设置 → 插件」中停用本插件：停用后保留当时的顺序，不再自动调整；重新启用后，下一次发送消息或重启 DSH 时会再次按最近活跃会话前置。
+1. Confirm the plugin is enabled under **Settings → Plugins**.
+2. **Pin a workspace**: right-click a workspace row in the sidebar (or open its `…` menu) and choose **Pin workspace**. The workspace moves to the top of the pinned block and shows the filled pin icon in the menu; choose **Unpin workspace** to release it.
+3. **Or use slash commands**: `/pin-workspace` pins the current session's workspace, `/pin-workspace <name or path>` targets another workspace, `/unpin-workspace` removes a pin, and `/pinned-workspaces` lists the pinned workspaces.
+4. Create or continue a session in an unpinned workspace and send a message; that workspace moves to the top of the unpinned section, right after the pinned block.
+5. To keep a manually dragged workspace order, disable the plugin under **Settings → Plugins**. The plugin keeps the current order, stops adjusting automatically, and keeps the saved pin list for when it is enabled again.
 
-## 行为规则
+## Behavior rules
 
-| 场景 | 行为 |
+| Scenario | Behavior |
 | --- | --- |
-| 发送用户消息 | 该会话所属工作区移到列表首位 |
-| 连续快速发送多条消息 | 重排串行执行，最终停在最后活跃的工作区 |
-| 启动 DSH | 异步读取会话摘要（10 秒可中止超时），把最近活跃的工作区前移一次；期间收到用户消息会取消启动同步 |
-| `subagent` / `side` 隐藏会话 | 忽略 |
-| 已归档会话 | 忽略 |
-| 不属于任何工作区的会话 | 忽略 |
-| 工作区已在首位 | 不写入 |
-| `blank` 会话（仅启动同步） | 不计入 |
-| `rewind` 会话（仅启动同步） | 与普通会话一样计入 |
-| 手动拖动工作区 | 直接改写宿主持久化顺序；下一次符合条件的用户消息、重新启用插件或重启 DSH 时会再次自动前置 |
-| 停用 / 卸载插件 | 移除事件监听、中止启动同步并丢弃尚未执行的任务；保留当前工作区顺序，不回滚历史顺序 |
+| Send a user message in an unpinned workspace | The workspace owning that session moves to the front of the unpinned section (after the pinned block) |
+| Send a user message in a pinned workspace | No order change; the pinned block keeps its pin order |
+| Rapid consecutive messages | Reorders run serially; the last active unpinned workspace ends up first in the unpinned section |
+| Pin a workspace | Prepends it to the pinned list and moves it to the very top; saved to disk before the order write |
+| Unpin a workspace | Removes it from the pinned list; the workspace stays where it is and is ordered by activity again |
+| Start DSH | Restores the pinned block, asynchronously reads session summaries (10s abortable timeout) and moves the most recently active unpinned workspace forward once; a user message arriving meanwhile cancels the startup sync |
+| Hidden `subagent` / `side` sessions | Ignored |
+| Archived sessions | Ignored |
+| Sessions not owned by any workspace | Ignored |
+| Workspace already first in its section | No write |
+| `blank` sessions (startup sync only) | Not counted |
+| `rewind` sessions (startup sync only) | Counted like ordinary sessions |
+| Manual drag | Rewrites the host's persisted order directly; the next qualifying user message, re-enable or DSH restart restores the pinned block and moves the active workspace forward again |
+| Workspace deleted while pinned | Its stale id is ignored and pruned on the next pin write |
+| Disable / uninstall | Removes the event listener and client menu contribution, aborts startup sync and discards pending tasks; keeps the current workspace order, pin file and does not roll back to an older order |
 
-## 兼容性
+## Compatibility
 
-- DSH `>= 0.3.0-rc.2`（声明于 `package.json` 的 `engines.dsh`）
-- 仅宿主插件，不包含浏览器端代码
-- 零第三方运行时依赖，不需要构建步骤
-- 依赖 DSH 宿主提供的 `workspaceRegistry`、`sessionController` 服务与 `session/event` 事件监听
+- DSH `>= 0.3.0-rc.2` (declared in `package.json` under `engines.dsh`)
+- Host + Web client plugin: the browser half is the prebuilt lazy-CJS bundle `lib/client.js`; no build step is required after install
+- Zero third-party runtime dependencies
+- Requires the `workspaceRegistry` and `sessionController` services and the `session/event` listener from the DSH host
+- Optional host services: `profileContext` (where pins are stored), `connection` (pin HTTP route for the sidebar menu), `commands` (slash commands); without them the core auto-ordering still works
+- The sidebar menu uses the official workspace context-menu target and the shared `react` platform module; the pin icons are inline SVG components
 
-## 数据与隐私
+## Data & privacy
 
-- 只调整工作区列表顺序，不新增、修改或删除工作区、会话与消息。
-- 不修改工作区内的会话排序，不写入工作区标题、归档或置顶状态。
-- 不读取、不上传消息内容；启动同步只读取会话摘要中用于比较活跃时间的信息（会话标识、更新时间、是否空白会话、来源类型）。
-- 失败日志只输出固定错误码、异常名和脱敏后的消息（去除路径、不透明标识与换行，并限制长度）。
-- 不发起网络请求，不修改 DSH 本体。
+- Only changes the workspace list order; never adds, modifies or deletes workspaces, sessions or messages.
+- Does not change session order inside a workspace, and never writes workspace titles, archive state or the official session pin state.
+- Pinned workspace ids are stored by this plugin in `workspace-recency-pins.json` inside the active profile directory, written atomically through a temporary file and rename. A malformed file or write failure logs `WORKSPACE_RECENCY_PIN_FAILED` and does not block startup.
+- The browser half talks only to the plugin's own owner-only route `/api/workspace-recency.pins` on the local DSH host. On menu open it returns the action immediately from cached state and refreshes in the background; a slow initial request shows the optimistic **Pin workspace** action until the first response arrives, and a timeout or failed refresh keeps the last known cache instead of hiding the item.
+- Does not read or upload message content; startup sync only reads session summary fields used to compare activity time (session id, update time, blank flag, origin type).
+- Failure logs are limited to the fixed error codes (`WORKSPACE_RECENCY_REORDER_FAILED`, `WORKSPACE_RECENCY_PIN_FAILED`, and the activation error code), an exception name kept only when it is a bounded plain identifier (paths or opaque identifiers fall back to `Error`), and a sanitized message (paths, opaque identifiers and line breaks removed, length capped).
+- Makes no network requests outside DSH and does not modify DSH itself.
 
-## 故障排查
+## Troubleshooting
 
-**插件没有生效？**
+**The plugin does not seem to work**
 
-- 确认 DSH 版本满足 `>= 0.3.0-rc.2`。
-- 确认已在「设置 → 插件」启用本插件，并重启过 DSH。
-- 确认触发的是用户本人发送的消息；系统消息、`subagent` / `side` 隐藏会话和已归档会话不会触发重排。
+- Make sure your DSH version satisfies `>= 0.3.0-rc.2`.
+- Make sure the plugin is enabled under **Settings → Plugins** and that you restarted DSH.
+- Make sure the trigger is a message sent by you; system messages, hidden `subagent` / `side` sessions and archived sessions do not trigger a reorder.
 
-**插件激活失败，报 `WORKSPACE_RECENCY_HOST_CAPABILITY_UNAVAILABLE`？**
+**The Pin workspace item is missing from the workspace menu**
 
-当前宿主缺少插件所需的能力之一：`workspaceRegistry.list`、`workspaceRegistry.insertBefore`、数组类型的 `workspaceRegistry.archivedSessionIds`、`sessionController.list` 或会话事件监听。升级 DSH 后重试。若整个宿主服务缺失，DSH 的依赖注入会让插件保持待定，不会进入该错误分支。
+- Make sure the Web UI is running and the client half loaded: the package must ship `lib/client.js` and the `dsh.client` declaration. Reload the page after installing or updating the plugin.
+- The menu opens immediately from cached state and refreshes in the background. While the first request is still pending the item shows the optimistic **Pin workspace** action; if a refresh times out or fails, the last cached state stays in use and the item is not hidden. Timeouts and non-abort failures fall back to the cached state; closing the menu aborts only that refresh. Failures while running a pin/unpin action appear as a failure notice. `WORKSPACE_RECENCY_PIN_FAILED` is logged only when the pin file cannot be read or written, or when reading the workspace list fails; normal query outcomes such as a missing or ambiguous workspace, an unowned session, a cancelled request or a 400/404/405/409 response do not write that log.
 
-**日志里出现 `WORKSPACE_RECENCY_REORDER_FAILED`？**
+**Plugin activation fails with `WORKSPACE_RECENCY_HOST_CAPABILITY_UNAVAILABLE`**
 
-单次重排或启动同步失败，常见原因是启动同步读取超过 10 秒被中止，或目标工作区在写入前已被删除。插件只告警、不抛出到事件分发，也不阻塞其他会话操作；下一次符合条件的用户消息会再次触发重排。
+The host is missing one of the capabilities the plugin requires: `workspaceRegistry.list`, `workspaceRegistry.insertBefore`, an array `workspaceRegistry.archivedSessionIds`, `sessionController.list` or the session event listener. Upgrade DSH and try again. When a whole host service is missing, DSH dependency injection keeps the plugin pending instead of entering this error branch.
 
-**停用后为什么没有回到原来的顺序？**
+**`WORKSPACE_RECENCY_REORDER_FAILED` appears in the logs**
 
-停用只会停止自动调整，保留当时的工作区顺序，不会回滚历史顺序。
+A one-off reorder or startup sync failed. Common causes are the startup summary read timing out after 10 seconds or another workspace-registry failure. A target workspace deleted between reading the registry list and writing the order is a concurrent deletion that the plugin silently ignores (no warning is logged). The plugin only logs a warning; it does not throw into event dispatch or block other session operations, and the next qualifying user message retriggers a reorder.
 
-**手动拖动后又被顶回去了？**
+**`WORKSPACE_RECENCY_PIN_FAILED` appears in the logs**
 
-这是预期行为：下一次符合条件的用户消息、重新启用插件或重启 DSH 时会再次按最近活跃会话前置。想完全手动控制，请停用插件。
+This warning is written only when the pin file could not be read or written, or when reading the workspace list failed while handling a pin operation. Normal query and request failures — a missing, ambiguous or unowned workspace, a cancelled operation, or a 400/404/405/409 response — are reported to the caller and do not produce this log entry. A missing pin file simply means no pinned workspaces; a malformed file is treated as empty with this warning. Fix or remove `workspace-recency-pins.json` in the profile directory, and if the warning persists check that the workspace list service is available.
 
-## 开发与测试
+**Why didn't disabling bring back my previous order?**
 
-无需安装依赖，Node.js 20 或更高版本即可（CI 覆盖 Node 20 / 22）。
+Disabling only stops automatic adjustment and keeps the current workspace order. It does not roll back to an older order. Your pin file is kept so re-enabling restores the pinned block.
+
+**I dragged a workspace manually and it moved back**
+
+That is expected: the next qualifying user message, re-enabling the plugin or restarting DSH restores the pinned block and moves the most recently active unpinned workspace forward again. Disable the plugin if you want full manual control.
+
+## Development & testing
+
+No dependency installation needed; Node.js 20 or later (CI covers Node 20 / 22).
 
 ```sh
 node --test
-# 或
+# or
 npm test
 ```
 
-### 目录结构
+### Project structure
 
-- `src/index.mjs`：Cordis Host 装配入口与能力准入。
-- `src/recency.mjs`：事件监听、启动同步（异步读与超时取消）、串行写队列与销毁逻辑。
-- `src/plan.mjs`：用户消息事件判定、隐藏会话判定、会话归属与最近活跃工作区计算的纯函数。
-- `src/errors.mjs`：插件错误类、固定错误码与失败日志脱敏。
-- `locale/zh.json` / `locale/en.json`：插件标题、描述与详情页入口。
-- `docs/DETAIL.zh.md` / `docs/DETAIL.md`：面向终端用户的插件详情页。
-- `cordis.patch.yml`：通用 DSH bundle 补丁层。
-- `icon.svg`：插件图标。
-- `test/`：离线用例，覆盖装配准入、事件与启动同步、串行队列、错误脱敏与包形态守卫。
+- `src/index.mjs` — Cordis host assembly entry, capability admission, optional pin store/route/command wiring.
+- `src/recency.mjs` — event listener, startup sync (async read with timeout/cancel), serial write queue, pin operations and disposal.
+- `src/plan.mjs` — pure helpers for message checks, ownership, latest active selection, pin normalization, order-move planning and workspace query matching.
+- `src/pins.mjs` — atomic JSON pin store for the active profile directory.
+- `src/routes.mjs` — owner-only `/api/workspace-recency.pins` Fetch route handler.
+- `src/commands.mjs` — `/pin-workspace`, `/unpin-workspace`, `/pinned-workspaces` slash commands.
+- `src/errors.mjs` — plugin error class, fixed error codes and failure-log sanitization.
+- `lib/client.js` — hand-written DSH Web client bundle: workspace context-menu pin action with cached state and background refresh, inline SVG pin icons and localization; no build step.
+- `locale/zh.json` / `locale/en.json` — plugin title, description and detail-page routing.
+- `docs/DETAIL.zh.md` / `docs/DETAIL.md` — user-facing plugin detail pages.
+- `cordis.patch.yml` — generic DSH bundle patch layer.
+- `icon.svg` — plugin icon.
+- `test/` — offline test cases covering admission, events and startup sync, serial queue, pins, routes, commands, client bundle behavior, error sanitization and package-shape guards.
 
-## 项目状态
+## Project status
 
-状态：可用
+Status: Ready
 
-- 已通过：包内离线用例（`node --test`）与仓库静态检查（包形态校验、语法检查）。
-- 已在真实 DSH 宿主上实测通过：插件装载、启动同步、侧边栏即时重排与停用清理均正常。
+- Passed: in-package offline tests (`node --test`) and repository static checks (package shape and syntax).
+- Verified on a real DSH host: the earlier automatic workspace-reordering behavior (plugin loading, startup sync, sidebar reordering and disable cleanup).
+- Pending real-host verification: the new pin feature — sidebar context-menu UI, slash commands, the pin route and profile-directory pin persistence in a live host — is currently covered by offline controller, route and client-bundle tests only.
 
-## 参与贡献
+## Contributing
 
-- 发现 Bug 或有功能建议：请提交 [Issue](https://github.com/godky/dsh-plugin-workspace-recency/issues)，并附上 DSH 版本、复现步骤与相关日志。
-- 提交代码：Fork 仓库 → 新建分支 → 修改后运行 `node --test` 确保全部通过 → 提交 Pull Request。
-- 变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+- Found a bug or have a feature request? Open an [Issue](https://github.com/godky/dsh-plugin-workspace-recency/issues) with your DSH version, reproduction steps and relevant logs.
+- Sending code: fork the repo → create a branch → run `node --test` until everything passes → open a Pull Request.
+- See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-## 许可证
+## License
 
 [MIT](LICENSE) © godky

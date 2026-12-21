@@ -59,6 +59,36 @@ test('describeFailure keeps unknown exception names and fixes the error code', (
   });
 });
 
+test('failure names keep only bounded plain identifiers free of paths and opaque ids', () => {
+  const unsafeNames = [
+    'C:\\synthetic\\secret\\file.js',
+    '/synthetic/secret/error.log',
+    '\\\\server\\share\\thing',
+    'Error at C:\\synthetic\\secret\\file.js',
+    'session sess_9f8e7d6c5b4a3210',
+    '123e4567-e89b-12d3-a456-426614174000',
+    'abcdef0123456789abcdef0123456789',
+    'sess_9f8e7d6c5b4a3210',
+    'bad name',
+    'bad\nname',
+    '',
+    '   ',
+    'A'.repeat(81),
+  ];
+  for (const name of unsafeNames) {
+    const failure = describeFailure({ name, message: 'x' }, ERROR_CODES.PIN_FAILED);
+    assert.equal(failure.name, 'Error', JSON.stringify(name));
+    assert.doesNotMatch(failure.name, /[\\/\s]/u);
+  }
+  for (const name of ['AbortError', 'DOMException', 'PinStoreError', 'WorkspaceOrderInvalidError', '_PrivateError', '$Safe']) {
+    assert.equal(describeFailure({ name, message: 'x' }, ERROR_CODES.PIN_FAILED).name, name);
+  }
+  const error = Object.assign(new Error('C:\\synthetic\\secret\\file'), { name: 'C:\\synthetic\\secret\\file' });
+  const failure = describeFailure(error, ERROR_CODES.PIN_FAILED);
+  assert.equal(failure.name, 'Error');
+  assert.equal(failure.message, '<path>');
+});
+
 test('WorkspaceRecencyError carries a fixed code and identifiable name', () => {
   const error = new WorkspaceRecencyError(ERROR_CODES.HOST_CAPABILITY_UNAVAILABLE, 'missing host capability');
   assert.equal(error.name, 'WorkspaceRecencyError');
