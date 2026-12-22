@@ -7,10 +7,12 @@ import {
   latestActiveWorkspaceId,
   latestActiveWorkspaceIdFromActivity,
   latestActivityByWorkspace,
+  latestSessionActivity,
   normalizePinnedWorkspaceIds,
   orderPinnedWorkspaceIds,
   ownerWorkspaceId,
   parseWorkspaceOrderChange,
+  planNextWorkspaceOrderMove,
   planWorkspaceOrderMoves,
   sameWorkspaceOrder,
   shouldNormalizeWorkspaceOrder,
@@ -163,6 +165,40 @@ test('latestActivityByWorkspace keeps the latest qualifying session activity per
   ).entries()], [['w-ok', 10]]);
 });
 
+test('latestSessionActivity ignores negative updatedAt while keeping zero as known activity', () => {
+  const latest = latestSessionActivity([
+    { sessionId: 's-neg', updatedAt: -1 },
+    { sessionId: 's-neg-float', updatedAt: -0.5 },
+    { sessionId: 's-zero', updatedAt: 0 },
+    { sessionId: 's-pos', updatedAt: 5 },
+  ]);
+  assert.deepEqual([...latest.entries()], [['s-zero', 0], ['s-pos', 5]]);
+
+  const mixed = latestSessionActivity([
+    { sessionId: 's-mixed', updatedAt: -10 },
+    { sessionId: 's-mixed', updatedAt: 0 },
+  ]);
+  assert.deepEqual([...mixed.entries()], [['s-mixed', 0]],
+    'a negative duplicate must not hide a later non-negative timestamp');
+
+  const list = [
+    { id: 'w-neg', sessionIds: ['s-neg'] },
+    { id: 'w-zero', sessionIds: ['s-zero'] },
+    { id: 'w-unknown', sessionIds: ['s-missing'] },
+  ];
+  const summaries = [
+    { sessionId: 's-neg', updatedAt: -5 },
+    { sessionId: 's-zero', updatedAt: 0 },
+  ];
+  assert.deepEqual([...latestActivityByWorkspace(list, summaries).entries()], [['w-zero', 0]]);
+  assert.equal(latestActiveWorkspaceId(list, summaries), 'w-zero',
+    'zero is known activity and leads unknown workspaces');
+  assert.equal(latestActiveWorkspaceId([{ id: 'w-neg', sessionIds: ['s-neg'] }], summaries), undefined,
+    'negative-only activity is ignored');
+  assert.deepEqual(orderPinnedWorkspaceIds(['p-unknown', 'p-zero'], { 'p-zero': 0 }), ['p-zero', 'p-unknown'],
+    'zero stays known activity ahead of unknown pins');
+});
+
 test('orderPinnedWorkspaceIds sorts by activity descending and keeps ties and unknown entries stable', () => {
   const activity = new Map([['p1', 100], ['p2', 300], ['p3', 200]]);
   assert.deepEqual(orderPinnedWorkspaceIds(['p1', 'p2', 'p3'], activity), ['p2', 'p3', 'p1']);
@@ -216,6 +252,26 @@ test('latestActiveWorkspaceIdFromActivity prefers realtime activity and skips ex
   assert.equal(latestActiveWorkspaceIdFromActivity(list, activity, ['w2']), 'w3');
   assert.equal(latestActiveWorkspaceIdFromActivity(list, new Map(), ['w2']), undefined);
   assert.equal(latestActiveWorkspaceIdFromActivity(null, activity), undefined);
+});
+
+test('planNextWorkspaceOrderMove returns one move at a time and ignores missing targets', () => {
+  const list = [
+    { id: 'u1' },
+    { id: 'p2' },
+    { id: 'u2' },
+    { id: 'p1' },
+  ];
+  assert.deepEqual(planNextWorkspaceOrderMove(list, ['p1', 'p2'], 'u2'), { id: 'p1', beforeId: 'u1' });
+  assert.equal(planNextWorkspaceOrderMove(
+    [{ id: 'p2' }, { id: 'p1' }, { id: 'u1' }],
+    ['p1', 'p2'],
+    undefined,
+    { p1: 10, p2: 20 },
+  ), undefined);
+  assert.deepEqual(planNextWorkspaceOrderMove(list, ['p1', 'p2'], 'missing'), { id: 'p1', beforeId: 'u1' });
+  assert.equal(planNextWorkspaceOrderMove([{ id: 'u1' }, { id: 'u2' }], [], 'missing'), undefined);
+  assert.equal(planNextWorkspaceOrderMove(null, [], 'u1'), undefined);
+  assert.equal(planNextWorkspaceOrderMove([{ id: 'u1' }], ['u1'], 'u1'), undefined);
 });
 
 test('planWorkspaceOrderMoves keeps pinned workspaces leading and moves activity to the unpinned front', () => {

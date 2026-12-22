@@ -4,29 +4,26 @@ on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
-    inputs:
-      version:
-        description: 'Version to publish, in vX.Y.Z form (must match package.json)'
-        required: false
-        type: string
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
-  group: npm-publish-${{ github.event.inputs.version || github.ref_name }}
+  group: npm-publish-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Publish to npm
+  verify:
+    name: Verify release
     runs-on: ubuntu-latest
-    environment: CI
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      should_publish: ${{ steps.published.outputs.should_publish }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -41,36 +38,135 @@ jobs:
       - name: Install and run tests
         run: npm test
 
-      - name: Verify version matches package.json
+      - name: Verify tag, package version, main branch and ancestry
+        id: meta
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_VERSION: ${{ github.event.inputs.version }}
+          TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          PKG_VERSION="$(node -p "require('./package.json').version")"
-          if [ "$EVENT_NAME" = "push" ]; then
-            RELEASE_REF="$REF_NAME"
-          elif [ -n "${INPUT_VERSION:-}" ]; then
-            RELEASE_REF="$INPUT_VERSION"
-          else
-            RELEASE_REF="v${PKG_VERSION}"
-          fi
-          if [ "${RELEASE_REF#v}" = "$RELEASE_REF" ]; then
-            echo "::error::Version ref '$RELEASE_REF' must start with 'v' (expected vX.Y.Z)"
+          if [[ "$TAG_NAME" != v* ]]; then
+            echo "::error::Release tag '$TAG_NAME' must start with 'v' (expected vX.Y.Z)"
             exit 1
           fi
-          RELEASE_VERSION="${RELEASE_REF#v}"
+          RELEASE_VERSION="${TAG_NAME#v}"
           if ! printf '%s' "$RELEASE_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$'; then
-            echo "::error::Version '$RELEASE_VERSION' is not a valid X.Y.Z version"
+            echo "::error::Release tag '$TAG_NAME' is not a valid vX.Y.Z version"
             exit 1
           fi
-          if [ "$RELEASE_VERSION" != "$PKG_VERSION" ]; then
-            echo "::error::Version mismatch: '$RELEASE_REF' does not match package.json version '$PKG_VERSION'"
+          if ! COMMIT_SHA="$(git rev-parse --verify "${TAG_NAME}^{commit}")"; then
+            echo "::error::Cannot resolve release tag ${TAG_NAME} to a commit"
             exit 1
           fi
-          echo "Version v${RELEASE_VERSION} matches package.json."
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          TAG_PACKAGE_JSON="$TMP_DIR/tag-package.json"
+          if ! git show "${COMMIT_SHA}:package.json" > "$TAG_PACKAGE_JSON"; then
+            echo "::error::Tag commit ${COMMIT_SHA} does not contain package.json"
+            exit 1
+          fi
+          if ! TAG_PKG_VERSION="$(node -e "process.stdout.write(String(JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).version ?? ''))" "$TAG_PACKAGE_JSON")"; then
+            echo "::error::Cannot parse package.json at tag commit ${COMMIT_SHA}"
+            exit 1
+          fi
+          if [ "$TAG_PKG_VERSION" != "$RELEASE_VERSION" ]; then
+            echo "::error::Tag ${TAG_NAME} points to commit ${COMMIT_SHA} whose package.json version is '${TAG_PKG_VERSION}' (expected '${RELEASE_VERSION}')"
+            exit 1
+          fi
+
+          if ! git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main; then
+            echo "::error::Failed to fetch origin/main for release verification"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "${COMMIT_SHA}" origin/main; then
+            echo "::error::Tag ${TAG_NAME} points to commit ${COMMIT_SHA}, which is not an ancestor of origin/main"
+            exit 1
+          fi
+
+          MAIN_PACKAGE_JSON="$TMP_DIR/main-package.json"
+          if ! git show origin/main:package.json > "$MAIN_PACKAGE_JSON"; then
+            echo "::error::origin/main does not contain package.json"
+            exit 1
+          fi
+          if ! MAIN_PKG_VERSION="$(node -e "process.stdout.write(String(JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).version ?? ''))" "$MAIN_PACKAGE_JSON")"; then
+            echo "::error::Cannot parse package.json on origin/main"
+            exit 1
+          fi
+          if [ "$MAIN_PKG_VERSION" != "$RELEASE_VERSION" ]; then
+            echo "::error::origin/main package.json version is '${MAIN_PKG_VERSION}', not '${RELEASE_VERSION}'; refusing to publish a stale tag"
+            exit 1
+          fi
+
+          echo "Tag ${TAG_NAME} matches package.json at ${COMMIT_SHA}, is an ancestor of origin/main, and origin/main is still at ${RELEASE_VERSION}."
+          echo "version=${RELEASE_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether version is already published
+        id: published
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          PKG_NAME="$(node -p "require('./package.json').name")"
+          set +e
+          VIEW_OUTPUT="$(npm view "${PKG_NAME}@${VERSION}" version 2>&1)"
+          VIEW_STATUS=$?
+          set -e
+          if [ "$VIEW_STATUS" -eq 0 ] && [ -n "$(printf '%s' "$VIEW_OUTPUT" | tr -d '[:space:]')" ]; then
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::${PKG_NAME}@${VERSION} is already published on npm; skipping npm publish and ensuring GitHub Release exists."
+            exit 0
+          fi
+          if printf '%s' "$VIEW_OUTPUT" | grep -Eqi 'E404|404 Not Found|is not in this registry'; then
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+            echo "${PKG_NAME}@${VERSION} is not published yet; publish will proceed."
+            exit 0
+          fi
+          echo "::error::Failed to check whether ${PKG_NAME}@${VERSION} is already published:"
+          printf '%s\n' "$VIEW_OUTPUT"
+          exit 1
+
+  publish:
+    name: Publish to npm
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: CI
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Upgrade npm for Trusted Publishing
+        run: |
+          npm install -g npm@latest
+          npm --version
 
       - name: Publish to npm
+        id: publish
+        if: needs.verify.outputs.should_publish == 'true'
         run: npm publish --provenance --access public
+
+      - name: Ensure GitHub Release exists
+        if: ${{ success() && (steps.publish.outcome == 'success' || (steps.publish.outcome == 'skipped' && needs.verify.outputs.should_publish == 'false')) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "GitHub Release $TAG_NAME already exists; skipping."
+            exit 0
+          fi
+          gh release create "$TAG_NAME" --verify-tag --generate-notes

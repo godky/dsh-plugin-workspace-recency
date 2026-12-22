@@ -15,13 +15,16 @@ import {
   normalizePinnedWorkspaceIds,
   ownerWorkspaceId,
   parseWorkspaceOrderChange,
-  planWorkspaceOrderMoves,
+  planNextWorkspaceOrderMove,
   shouldNormalizeWorkspaceOrder,
   workspaceOrderIdsFromList,
 } from './plan.mjs';
 
 /** Error name thrown by the registry when the workspace or anchor vanished before the write. */
 const ORDER_INVALID_NAME = 'WorkspaceOrderInvalidError';
+
+/** Error name used when a reorder pass exhausts its bounded step limit. */
+const ORDER_UNSETTLED_NAME = 'WorkspaceOrderUnsettledError';
 
 /** Abortable timeout for the one-time startup summary read (10 seconds). */
 export const STARTUP_SYNC_TIMEOUT_MS = 10_000;
@@ -86,6 +89,34 @@ function normalizeLoadedPinnedIds(value) {
     ids.push(id);
   }
   return ids;
+}
+
+function workspaceListReadError(message) {
+  const error = new Error(message);
+  error.name = 'WorkspaceRegistryReadError';
+  return error;
+}
+
+function workspaceOrderUnsettledError() {
+  const error = new Error('workspace order did not settle within the step limit');
+  error.name = ORDER_UNSETTLED_NAME;
+  return error;
+}
+
+/**
+ * Advance a validated workspace list snapshot by one insertBefore-like move
+ * without mutating the input, matching the registry's move semantics.
+ */
+function advanceOrderSnapshot(workspaces, move) {
+  if (!Array.isArray(workspaces)) return workspaces;
+  const item = workspaces.find((workspace) => workspace?.id === move.id);
+  if (item === undefined) return workspaces;
+  const without = workspaces.filter((workspace) => workspace?.id !== move.id);
+  if (move.beforeId === undefined) return [...without, item];
+  const at = without.findIndex((workspace) => workspace?.id === move.beforeId);
+  return at < 0
+    ? [...without, item]
+    : [...without.slice(0, at), item, ...without.slice(at)];
 }
 
 function workspaceView(workspace) {
@@ -254,13 +285,56 @@ export function createRecencyController({
     return run;
   };
 
-  const applyPlannedOrder = async (workspaces, targetId, activity = currentActivityByWorkspace(workspaces)) => {
-    const initialIds = rememberKnownOrder(workspaces);
-    const moves = planWorkspaceOrderMoves(workspaces, pinnedIds, targetId, activity);
-    if (moves.length === 0) return { ok: true, changed: false };
-    let expected = initialIds !== undefined ? [...initialIds] : undefined;
+  // Apply the planned order one write at a time, preferring a fresh registry
+  // read before every move so external changes between writes cannot leave a
+  // stale anchor behind. When a read throws or returns an invalid list, fall
+  // back to the last validated snapshot (advanced locally after each
+  // successful move) and keep finishing the remaining moves; the pass fails
+  // only when no usable fallback exists or the bounded step limit is reached
+  // without confirming a stable order, and never reports success then.
+  const applyPlannedOrder = async (
+    workspaces,
+    targetId,
+    activity = currentActivityByWorkspace(workspaces),
+    { fallbackSnapshot } = {},
+  ) => {
+    let lastValidated;
+    if (workspaceOrderIdsFromList(workspaces) !== undefined) {
+      lastValidated = workspaces;
+    } else if (workspaceOrderIdsFromList(fallbackSnapshot) !== undefined) {
+      lastValidated = fallbackSnapshot;
+    }
+    if (lastValidated !== undefined) rememberKnownOrder(lastValidated);
     let changed = false;
-    for (const move of moves) {
+    let steps = 0;
+    let maxSteps = Math.max(Array.isArray(lastValidated) ? lastValidated.length : 0, 2);
+    while (steps < maxSteps) {
+      if (disposed) return { ok: false, changed };
+      let latest;
+      let readError;
+      try {
+        const listed = workspaceRegistry.list();
+        if (workspaceOrderIdsFromList(listed) !== undefined) {
+          latest = listed;
+        } else {
+          readError = workspaceListReadError('workspace list unavailable while applying workspace order');
+        }
+      } catch (error) {
+        readError = error;
+      }
+      if (latest !== undefined) {
+        lastValidated = latest;
+      } else if (lastValidated !== undefined) {
+        latest = lastValidated;
+      } else {
+        return { ok: false, changed, error: readError };
+      }
+      const ids = rememberKnownOrder(latest);
+      if (ids === undefined) return { ok: false, changed, error: readError };
+      if (ids.length < 2) return { ok: true, changed };
+      if (steps === 0) maxSteps = Math.max(maxSteps, ids.length);
+      const move = planNextWorkspaceOrderMove(latest, pinnedIds, targetId, activity);
+      if (move === undefined) return { ok: true, changed };
       if (disposed) return { ok: false, changed };
       try {
         await workspaceRegistry.insertBefore(move.id, move.beforeId);
@@ -271,17 +345,19 @@ export function createRecencyController({
         if (error?.name === ORDER_INVALID_NAME) return { ok: false, changed };
         throw error;
       }
-      if (expected !== undefined) {
-        const from = expected.indexOf(move.id);
-        if (from >= 0) {
-          expected.splice(from, 1);
-          const at = move.beforeId === undefined ? expected.length : expected.indexOf(move.beforeId);
-          if (at >= 0) expected.splice(at, 0, move.id);
-        }
-      }
+      const advanced = advanceOrderSnapshot(latest, move);
+      lastValidated = advanced;
+      const advancedIds = workspaceOrderIdsFromList(advanced);
+      if (advancedIds !== undefined) knownOrder = advancedIds;
+      steps += 1;
     }
-    if (expected !== undefined) knownOrder = expected;
-    return { ok: true, changed };
+    return { ok: false, changed, error: workspaceOrderUnsettledError() };
+  };
+
+  const reportUnsettled = (result) => {
+    if (!disposed && result?.ok === false && result.error?.name === ORDER_UNSETTLED_NAME) {
+      report(ERROR_CODES.REORDER_FAILED, result.error);
+    }
   };
 
   const cancelStartup = () => {
@@ -291,9 +367,12 @@ export function createRecencyController({
     if (cancel !== null) cancel();
   };
 
-  const normalizePinnedBlock = async (workspaces) => {
+  const normalizePinnedBlock = async (workspaces, options) => {
     try {
-      await applyPlannedOrder(workspaces, undefined);
+      const result = await applyPlannedOrder(workspaces, undefined, undefined, options);
+      if (!result.ok && !disposed && result.error !== undefined) {
+        report(ERROR_CODES.REORDER_FAILED, result.error);
+      }
     } catch (error) {
       report(ERROR_CODES.REORDER_FAILED, error);
     }
@@ -340,7 +419,8 @@ export function createRecencyController({
         rememberKnownOrder(workspaces);
         if (workspaces.length === 0) return;
         try {
-          await applyPlannedOrder(workspaces, undefined);
+          const result = await applyPlannedOrder(workspaces, undefined);
+          reportUnsettled(result);
         } catch (error) {
           report(ERROR_CODES.REORDER_FAILED, error);
         }
@@ -410,6 +490,7 @@ export function createRecencyController({
       if (owner === undefined) return;
       rememberRealtimeActivity(sessionId);
       const result = await applyPlannedOrder(workspaces, owner);
+      reportUnsettled(result);
       if (!disposed && result.ok && order !== undefined) cancelStartup();
     });
   };
@@ -490,7 +571,8 @@ export function createRecencyController({
       if (workspaces.length < 2) return;
       const activity = currentActivityByWorkspace(workspaces);
       const target = latestActiveWorkspaceIdFromActivity(workspaces, activity, pinnedIds);
-      await applyPlannedOrder(workspaces, target, activity);
+      const result = await applyPlannedOrder(workspaces, target, activity);
+      reportUnsettled(result);
     });
   };
 
@@ -523,20 +605,21 @@ export function createRecencyController({
       // in-memory pin set and workspace order follow unconditionally.
       pinnedIds = nextPinned;
       let latest = workspaces;
+      let listReadFailed = false;
       try {
         const current = workspaceRegistry.list();
-        if (Array.isArray(current)) latest = current;
+        if (workspaceOrderIdsFromList(current) !== undefined) latest = current;
         else {
-          const error = new Error('workspace list unavailable after pin save');
-          error.name = 'WorkspaceRegistryReadError';
-          report(ERROR_CODES.PIN_FAILED, error);
+          report(ERROR_CODES.PIN_FAILED, workspaceListReadError('workspace list unavailable after pin save'));
+          listReadFailed = true;
         }
       } catch (error) {
         // Fall back to the snapshot read before persistence completed, but
         // surface the list read failure as documented.
         report(ERROR_CODES.PIN_FAILED, error);
+        listReadFailed = true;
       }
-      await normalizePinnedBlock(latest);
+      await normalizePinnedBlock(latest, listReadFailed ? { fallbackSnapshot: workspaces } : undefined);
       return { status: 'pinned', workspace: workspaceView(workspace) };
     }, ERROR_CODES.PIN_FAILED);
     if (!outcome.ok) return { status: outcome.cancelled ? 'unavailable' : 'failed' };
@@ -572,20 +655,21 @@ export function createRecencyController({
       // in-memory pin set and remaining pinned block follow unconditionally.
       pinnedIds = nextPinned;
       let latest = workspaces;
+      let listReadFailed = false;
       try {
         const current = workspaceRegistry.list();
-        if (Array.isArray(current)) latest = current;
+        if (workspaceOrderIdsFromList(current) !== undefined) latest = current;
         else {
-          const error = new Error('workspace list unavailable after unpin save');
-          error.name = 'WorkspaceRegistryReadError';
-          report(ERROR_CODES.PIN_FAILED, error);
+          report(ERROR_CODES.PIN_FAILED, workspaceListReadError('workspace list unavailable after unpin save'));
+          listReadFailed = true;
         }
       } catch (error) {
         // Fall back to the snapshot read before persistence completed, but
         // surface the list read failure as documented.
         report(ERROR_CODES.PIN_FAILED, error);
+        listReadFailed = true;
       }
-      await normalizePinnedBlock(latest);
+      await normalizePinnedBlock(latest, listReadFailed ? { fallbackSnapshot: workspaces } : undefined);
       return {
         status: 'unpinned',
         workspace: workspace === undefined ? { id: workspaceId, title: workspaceId, path: '' } : workspaceView(workspace),

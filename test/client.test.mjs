@@ -54,9 +54,13 @@ function response(status, body) {
 }
 
 function loadBundle(sandbox = {}) {
+  const { window: windowOverrides, ...contextOverrides } = sandbox;
   const registrations = [];
   const scheduler = createScheduler();
-  const window = { __ModuleLoader__: { load: (registration) => { registrations.push(registration); } } };
+  const window = {
+    ...(windowOverrides ?? {}),
+    __ModuleLoader__: { load: (registration) => { registrations.push(registration); } },
+  };
   const react = {
     createElement(type, props, ...children) {
       return { type, props, children };
@@ -70,7 +74,7 @@ function loadBundle(sandbox = {}) {
     setTimeout: scheduler.setTimeout,
     clearTimeout: scheduler.clearTimeout,
     fetch: async () => { throw new Error('unexpected global fetch'); },
-    ...sandbox,
+    ...contextOverrides,
   });
   vm.runInContext(bundleSource, context, { filename: 'lib/client.js' });
   assert.equal(registrations.length, 1);
@@ -83,7 +87,39 @@ function loadBundle(sandbox = {}) {
     if (specifier === 'react') return react;
     throw new Error(`unexpected require ${specifier}`);
   });
-  return { exports: exportsObject, required, react, scheduler };
+  return { exports: exportsObject, required, react, scheduler, window };
+}
+
+function createClock(start = 1_000_000) {
+  const clock = {
+    now: start,
+    date: { now: () => clock.now },
+    advance(ms) { clock.now += ms; },
+  };
+  return clock;
+}
+
+function createEventTarget(initial = {}) {
+  const listeners = new Map();
+  return {
+    ...initial,
+    addEventListener(type, listener) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(listener);
+    },
+    removeEventListener(type, listener) {
+      const list = listeners.get(type);
+      if (!list) return;
+      const index = list.indexOf(listener);
+      if (index >= 0) list.splice(index, 1);
+    },
+    dispatch(type) {
+      for (const listener of [...(listeners.get(type) ?? [])]) listener({ type });
+    },
+    listenerCount(type) {
+      return (listeners.get(type) ?? []).length;
+    },
+  };
 }
 
 function createFakeDocument() {
@@ -306,7 +342,7 @@ function createFakeSidebar() {
   return { document, MutationObserver, list, rows, addRow, badgesIn, pngBadgeCount };
 }
 
-function createClientContext() {
+function createClientContext(options = {}) {
   const state = {
     language: 'en',
     locales: new Map(),
@@ -370,10 +406,12 @@ function createClientContext() {
       state.menuContribution = contribution;
       return () => { if (state.menuContribution === contribution) state.menuContribution = null; };
     },
-    notify(text, success) {
-      state.notices.push({ text, success });
-    },
   };
+  if (options.notify !== false) {
+    contextMenus.notify = function (text, success) {
+      state.notices.push({ text, success });
+    };
+  }
   const ctx = {
     locale,
     slots,
@@ -714,11 +752,15 @@ test('GET responses without ok:true are rejected even with valid pinnedWorkspace
   coldClient.dispose();
 });
 
-test('malformed POST responses report failure and never change the cache', async () => {
+test('malformed POST responses report failure, re-read the cache and never change it', async () => {
+  const clock = createClock(10_000_000);
+  const requests = [];
   let pinned = ['w2'];
   let postMode = 'bad-array';
   const { exports } = loadBundle({
+    Date: clock.date,
     fetch: async (_url, init) => {
+      requests.push(init.method);
       if (init.method === 'GET') return response(200, { ok: true, pinnedWorkspaceIds: pinned });
       if (postMode === 'throw') throw new Error('offline');
       if (postMode === 'bad-json') return { ok: false, status: 500, async json() { throw new Error('no body'); } };
@@ -739,14 +781,21 @@ test('malformed POST responses report failure and never change the cache', async
   const contribution = client.state.menuContribution;
   const signal = new AbortController().signal;
   for (const mode of ['bad-array', 'string-ids', 'duplicate', 'missing-ids', 'ok-false', 'http-500', 'cancelled', 'bad-json', 'throw']) {
+    clock.advance(30_000);
     postMode = mode;
+    const noticesBefore = client.state.notices.length;
+    const requestStart = requests.length;
     const session = openMenuSession(contribution, { workspaceId: 'w1', displayTitle: 'One' }, signal);
     assert.equal(session.actions[0].id, 'pinWorkspace', mode);
     await session.actions[0].run();
+    await settle();
+    assert.equal(client.state.notices.length, noticesBefore + 1, `${mode} must surface one failure notice`);
     assert.deepEqual({ ...client.state.notices.at(-1) }, {
       text: 'Failed to pin workspace. Please try again.',
       success: false,
     }, mode);
+    assert.deepEqual(requests.slice(requestStart), ['GET', 'POST', 'GET'],
+      `${mode} must open with a GET, send the POST and re-read once after failure`);
     assert.deepEqual(pinned, ['w2'], mode);
     const verify = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
     assert.equal(verify.actions[0].id, 'unpinWorkspace', mode);
@@ -869,6 +918,7 @@ test('POST requests bind the plugin lifetime signal and cancel on dispose withou
   assert.equal(postRequest.signal.aborted, true);
   await pending;
   assert.equal(client.state.notices.length, 0, 'disposing must not surface a failure notice');
+  assert.equal(requests.length, 3, 'an aborted POST must not trigger a fallback GET');
   session.dispose();
 });
 
@@ -1144,5 +1194,603 @@ test('missing DOM or MutationObserver support degrades silently without breaking
   assert.equal(sidebar.pngBadgeCount(), 0);
   assert.ok(throwingClient.state.menuContribution !== null);
   throwingClient.dispose();
+});
+
+test('remoteAccess denial hides the workspace pin actions while missing or ambiguous answers allow them', async () => {
+  const calls = [];
+  let answer = false;
+  let requestCount = 0;
+  const { exports } = loadBundle({
+    fetch: async () => {
+      requestCount += 1;
+      return response(200, { ok: true, pinnedWorkspaceIds: ['w2'] });
+    },
+  });
+  const client = createClientContext();
+  client.ctx.get = function (name) {
+    calls.push(name);
+    return {
+      source(kind, id, action) {
+        calls.push([kind, id, action]);
+        return { getSnapshot: () => answer };
+      },
+    };
+  };
+  exports.apply(client.ctx);
+  await settle();
+  assert.equal(requestCount, 1);
+  const contribution = client.state.menuContribution;
+  const signal = new AbortController().signal;
+
+  const denied = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
+  assert.equal(denied.actions.length, 0);
+  assert.equal(calls[0], 'remoteAccess');
+  assert.deepEqual([...calls[1]], ['workspace', 'w2', 'workspace/insertBefore']);
+  assert.equal(requestCount, 1, 'a denied item does not trigger a background refresh');
+  await settle();
+
+  for (const value of [true, undefined, null, 'false', 0]) {
+    answer = value;
+    const visible = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
+    assert.equal(visible.actions.length, 1, `answer ${String(value)} must keep the action`);
+    assert.equal(visible.actions[0].id, 'unpinWorkspace');
+    visible.dispose();
+  }
+  answer = false;
+  const deniedAgain = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
+  assert.equal(deniedAgain.actions.length, 0);
+  deniedAgain.dispose();
+  denied.dispose();
+  client.dispose();
+});
+
+test('missing or malformed remoteAccess services are treated as allowed and never throw', async () => {
+  const { exports } = loadBundle({
+    fetch: async () => response(200, { ok: true, pinnedWorkspaceIds: ['w2'] }),
+  });
+  const client = createClientContext();
+  exports.apply(client.ctx);
+  await settle();
+  const contribution = client.state.menuContribution;
+  const signal = new AbortController().signal;
+
+  client.ctx.get = undefined;
+  const noService = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
+  assert.equal(noService.actions.length, 1, 'a missing service keeps the action');
+  assert.equal(noService.actions[0].id, 'unpinWorkspace');
+  noService.dispose();
+
+  for (const makeService of [
+    () => { throw new Error('service lookup failed'); },
+    () => undefined,
+    () => null,
+    () => ({}),
+    () => ({ source: 42 }),
+    () => ({ source() { throw new Error('source lookup failed'); } }),
+    () => ({ source() { return null; } }),
+    () => ({ source() { return {}; } }),
+    () => ({ source() { return { getSnapshot() { throw new Error('snapshot failed'); } }; } }),
+    () => ({ source() { return { getSnapshot() { return undefined; } }; } }),
+    () => ({ source() { return { getSnapshot() { return 'false'; } }; } }),
+  ]) {
+    client.ctx.get = makeService;
+    let session;
+    assert.doesNotThrow(() => {
+      session = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
+    });
+    assert.equal(session.actions.length, 1);
+    assert.equal(session.actions[0].id, 'unpinWorkspace');
+    session.dispose();
+  }
+
+  client.ctx.get = () => ({ source: () => ({ getSnapshot: () => false }) });
+  const hidden = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
+  assert.equal(hidden.actions.length, 0);
+  hidden.dispose();
+  client.dispose();
+});
+
+test('pin failures show at most one notice per 30 seconds and re-read the cache after failure', async () => {
+  const clock = createClock(20_000_000);
+  const requests = [];
+  let pinned = [];
+  let postMode = 'fail';
+  const { exports } = loadBundle({
+    Date: clock.date,
+    fetch: async (_url, init) => {
+      requests.push(init.method);
+      if (init.method === 'GET') return response(200, { ok: true, pinnedWorkspaceIds: pinned.slice() });
+      const body = JSON.parse(init.body);
+      if (postMode === 'fail') throw new Error('offline');
+      if (postMode === 'fail-after-apply') {
+        pinned = body.pinned
+          ? [body.workspaceId, ...pinned.filter((id) => id !== body.workspaceId)]
+          : pinned.filter((id) => id !== body.workspaceId);
+        throw new Error('response lost');
+      }
+      pinned = body.pinned
+        ? [body.workspaceId, ...pinned.filter((id) => id !== body.workspaceId)]
+        : pinned.filter((id) => id !== body.workspaceId);
+      return response(200, { ok: true, status: body.pinned ? 'pinned' : 'unpinned', pinnedWorkspaceIds: pinned.slice() });
+    },
+  });
+  const client = createClientContext();
+  exports.apply(client.ctx);
+  await settle();
+  const contribution = client.state.menuContribution;
+  const signal = new AbortController().signal;
+
+  let start = requests.length;
+  const first = openMenuSession(contribution, { workspaceId: 'w1', displayTitle: 'One' }, signal);
+  assert.equal(first.actions[0].id, 'pinWorkspace');
+  await first.actions[0].run();
+  await settle();
+  assert.deepEqual(requests.slice(start), ['GET', 'POST', 'GET']);
+  assert.equal(client.state.notices.length, 1);
+  assert.deepEqual({ ...client.state.notices[0] }, {
+    text: 'Failed to pin workspace. Please try again.',
+    success: false,
+  });
+
+  start = requests.length;
+  const second = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
+  await second.actions[0].run();
+  await settle();
+  assert.deepEqual(requests.slice(start), ['GET', 'POST', 'GET']);
+  assert.equal(client.state.notices.length, 1, 'failures within 30 seconds share one notice');
+
+  clock.advance(29_999);
+  const third = openMenuSession(contribution, { workspaceId: 'w3', displayTitle: 'Three' }, signal);
+  await third.actions[0].run();
+  await settle();
+  assert.equal(client.state.notices.length, 1, 'just under 30 seconds stays throttled');
+
+  clock.advance(1);
+  const fourth = openMenuSession(contribution, { workspaceId: 'w4', displayTitle: 'Four' }, signal);
+  await fourth.actions[0].run();
+  await settle();
+  assert.equal(client.state.notices.length, 2, 'a failure 30 seconds later notifies again');
+  assert.deepEqual({ ...client.state.notices[1] }, {
+    text: 'Failed to pin workspace. Please try again.',
+    success: false,
+  });
+
+  // Success notices are not throttled.
+  postMode = 'success';
+  const fifth = openMenuSession(contribution, { workspaceId: 'w1', displayTitle: 'One' }, signal);
+  await fifth.actions[0].run();
+  const sixth = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
+  await sixth.actions[0].run();
+  assert.deepEqual(client.state.notices.slice(-2).map((notice) => ({ success: notice.success, text: notice.text })), [
+    { success: true, text: 'Pinned workspace "One"' },
+    { success: true, text: 'Pinned workspace "Two"' },
+  ]);
+
+  // The host applied the change but the POST response was lost: the fallback GET recovers it.
+  postMode = 'fail-after-apply';
+  const beforeRecovery = client.state.notices.length;
+  const recovery = openMenuSession(contribution, { workspaceId: 'w5', displayTitle: 'Five' }, signal);
+  assert.equal(recovery.actions[0].id, 'pinWorkspace');
+  await recovery.actions[0].run();
+  await settle();
+  assert.equal(client.state.notices.length, beforeRecovery, 'the recovery failure is still inside the notice gap');
+  assert.deepEqual(pinned.slice(0, 1), ['w5']);
+  assert.equal(contribution.resolve({ workspaceId: 'w5', displayTitle: 'Five' }, signal)[0].id, 'unpinWorkspace',
+    'the background GET recovers a change the failed POST did apply');
+
+  first.dispose();
+  second.dispose();
+  third.dispose();
+  fourth.dispose();
+  fifth.dispose();
+  sixth.dispose();
+  recovery.dispose();
+  client.dispose();
+});
+
+test('a failure-triggered background GET cannot overwrite a newer POST result', async () => {
+  const clock = createClock(30_000_000);
+  const requests = [];
+  let pinned = ['w1'];
+  let postMode = 'fail';
+  let deferredGet = null;
+  const { exports } = loadBundle({
+    Date: clock.date,
+    fetch: async (_url, init) => {
+      requests.push(init.method);
+      if (init.method === 'GET') {
+        if (deferredGet !== null) return deferredGet.promise;
+        return response(200, { ok: true, pinnedWorkspaceIds: pinned.slice() });
+      }
+      const body = JSON.parse(init.body);
+      if (postMode === 'fail') throw new Error('offline');
+      pinned = body.pinned
+        ? [body.workspaceId, ...pinned.filter((id) => id !== body.workspaceId)]
+        : pinned.filter((id) => id !== body.workspaceId);
+      return response(200, { ok: true, status: body.pinned ? 'pinned' : 'unpinned', pinnedWorkspaceIds: pinned.slice() });
+    },
+  });
+  const client = createClientContext();
+  exports.apply(client.ctx);
+  await settle();
+  const contribution = client.state.menuContribution;
+  const signal = new AbortController().signal;
+
+  const failing = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
+  const newer = openMenuSession(contribution, { workspaceId: 'w3', displayTitle: 'Three' }, signal);
+  assert.equal(failing.actions[0].id, 'pinWorkspace');
+  assert.equal(newer.actions[0].id, 'pinWorkspace');
+  await settle();
+
+  deferredGet = deferred();
+  await failing.actions[0].run();
+  await settle();
+  assert.equal(requests.at(-1), 'GET', 'failure starts a background GET that is still pending');
+
+  postMode = 'success';
+  await newer.actions[0].run();
+  await settle();
+  assert.equal(newer.actions[0].id, 'unpinWorkspace');
+  assert.deepEqual(pinned, ['w3', 'w1']);
+
+  deferredGet.resolve(response(200, { ok: true, pinnedWorkspaceIds: ['w2', 'w1'] }));
+  deferredGet = null;
+  await settle();
+  assert.equal(newer.actions[0].id, 'unpinWorkspace', 'the late failure GET must not overwrite the newer POST');
+  assert.equal(contribution.resolve({ workspaceId: 'w1', displayTitle: 'One' }, signal)[0].id, 'unpinWorkspace');
+  assert.equal(contribution.resolve({ workspaceId: 'w2', displayTitle: 'Two' }, signal)[0].id, 'pinWorkspace');
+  assert.deepEqual(pinned, ['w3', 'w1']);
+
+  failing.dispose();
+  newer.dispose();
+  client.dispose();
+});
+
+test('failure recovery queues a new GET after an older in-flight GET resolves late', async () => {
+  const clock = createClock(40_000_000);
+  const windowTarget = createEventTarget();
+  const requests = [];
+  let pinned = [];
+  let getMode = 'normal';
+  let deferredOld;
+  let deferredNew;
+  const { exports } = loadBundle({
+    window: windowTarget,
+    Date: clock.date,
+    fetch: async (_url, init) => {
+      requests.push(init.method);
+      if (init.method === 'GET') {
+        if (getMode === 'old') return deferredOld.promise;
+        if (getMode === 'new') return deferredNew.promise;
+        return response(200, { ok: true, pinnedWorkspaceIds: pinned.slice() });
+      }
+      throw new Error('offline');
+    },
+  });
+  const client = createClientContext();
+  exports.apply(client.ctx);
+  await settle();
+  const contribution = client.state.menuContribution;
+  const signal = new AbortController().signal;
+  const session = openMenuSession(contribution, { workspaceId: 'w1', displayTitle: 'One' }, signal);
+  await settle();
+  assert.deepEqual(requests, ['GET', 'GET'], 'initial load and menu-open refresh');
+
+  deferredOld = deferred();
+  deferredNew = deferred();
+  getMode = 'old';
+  windowTarget.dispatch('focus');
+  await settle();
+  assert.deepEqual(requests, ['GET', 'GET', 'GET'], 'focus starts an older background GET');
+
+  await session.actions[0].run();
+  await settle();
+  assert.deepEqual(requests, ['GET', 'GET', 'GET', 'POST'],
+    'a failed POST must not reuse the older in-flight GET as its recovery read');
+  assert.equal(client.state.notices.length, 1);
+
+  getMode = 'new';
+  pinned = ['w1'];
+  deferredOld.resolve(response(200, { ok: true, pinnedWorkspaceIds: [] }));
+  deferredOld = null;
+  await settle();
+  assert.deepEqual(requests, ['GET', 'GET', 'GET', 'POST', 'GET'],
+    'a fresh GET starts after the older in-flight request settles');
+  assert.equal(contribution.resolve({ workspaceId: 'w1', displayTitle: 'One' }, signal)[0].id, 'pinWorkspace',
+    'the stale recovery result is not applied before the new GET resolves');
+
+  deferredNew.resolve(response(200, { ok: true, pinnedWorkspaceIds: ['w1'] }));
+  deferredNew = null;
+  getMode = 'normal';
+  await settle();
+  assert.equal(contribution.resolve({ workspaceId: 'w1', displayTitle: 'One' }, signal)[0].id, 'unpinWorkspace',
+    'the queued recovery GET applies the refreshed pin state');
+
+  session.dispose();
+  client.dispose();
+});
+
+test('missing or throwing notify never breaks pin state updates or failure recovery', async () => {
+  let postMode = 'fail';
+  let pinned = [];
+  const requests = [];
+  const { exports } = loadBundle({
+    fetch: async (_url, init) => {
+      requests.push(init.method);
+      if (init.method === 'GET') return response(200, { ok: true, pinnedWorkspaceIds: pinned.slice() });
+      const body = JSON.parse(init.body);
+      if (postMode === 'fail') throw new Error('offline');
+      pinned = body.pinned ? [body.workspaceId, ...pinned] : pinned.filter((id) => id !== body.workspaceId);
+      return response(200, { ok: true, pinnedWorkspaceIds: pinned.slice() });
+    },
+  });
+  const client = createClientContext({ notify: false });
+  assert.equal(client.ctx.contextMenus.notify, undefined);
+  exports.apply(client.ctx);
+  await settle();
+  const contribution = client.state.menuContribution;
+  const signal = new AbortController().signal;
+
+  const failing = openMenuSession(contribution, { workspaceId: 'w1', displayTitle: 'One' }, signal);
+  const getsBefore = requests.filter((method) => method === 'GET').length;
+  await assert.doesNotReject(() => failing.actions[0].run());
+  await settle();
+  assert.equal(requests.filter((method) => method === 'GET').length, getsBefore + 1,
+    'a failed POST still triggers the fallback GET without notify');
+  assert.equal(client.state.notices.length, 0);
+
+  postMode = 'success';
+  const succeeding = openMenuSession(contribution, { workspaceId: 'w1', displayTitle: 'One' }, signal);
+  await assert.doesNotReject(() => succeeding.actions[0].run());
+  assert.equal(pinned[0], 'w1');
+  assert.equal(contribution.resolve({ workspaceId: 'w1', displayTitle: 'One' }, signal)[0].id, 'unpinWorkspace',
+    'state still updates when notify is missing');
+  failing.dispose();
+  succeeding.dispose();
+  client.dispose();
+
+  let throwPinned = [];
+  const throwing = loadBundle({
+    fetch: async (_url, init) => {
+      if (init.method === 'GET') return response(200, { ok: true, pinnedWorkspaceIds: throwPinned.slice() });
+      const body = JSON.parse(init.body);
+      throwPinned = body.pinned ? [body.workspaceId] : [];
+      return response(200, { ok: true, pinnedWorkspaceIds: throwPinned.slice() });
+    },
+  });
+  const throwingClient = createClientContext();
+  throwingClient.ctx.contextMenus.notify = () => { throw new Error('notify broken'); };
+  throwing.exports.apply(throwingClient.ctx);
+  await settle();
+  const throwingSession = openMenuSession(throwingClient.state.menuContribution,
+    { workspaceId: 'w7', displayTitle: 'Seven' }, signal);
+  await assert.doesNotReject(() => throwingSession.actions[0].run());
+  assert.equal(throwingClient.state.menuContribution.resolve(
+    { workspaceId: 'w7', displayTitle: 'Seven' }, signal)[0].id, 'unpinWorkspace',
+  'the pin state updates even when notify throws');
+  throwingSession.dispose();
+  throwingClient.dispose();
+});
+
+test('window focus, online and visible document events refresh the pin cache with one in-flight request', async () => {
+  const windowTarget = createEventTarget();
+  const documentTarget = createEventTarget({
+    baseURI: 'http://dsh.local/app/',
+    visibilityState: 'hidden',
+  });
+  const requests = [];
+  let pinned = [];
+  let mode = 'ok';
+  let pendingGet = null;
+  const { exports } = loadBundle({
+    window: windowTarget,
+    document: documentTarget,
+    fetch: async (url, init) => {
+      requests.push({ url, init });
+      if (init.method !== 'GET') throw new Error('unexpected non-GET');
+      if (mode === 'deferred') return pendingGet.promise;
+      return response(200, { ok: true, pinnedWorkspaceIds: pinned.slice() });
+    },
+  });
+  const client = createClientContext();
+  exports.apply(client.ctx);
+  await settle();
+  assert.equal(requests.length, 1);
+  const contribution = client.state.menuContribution;
+  const signal = new AbortController().signal;
+
+  windowTarget.dispatch('focus');
+  await settle();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].url, ROUTE_URL);
+  assert.equal(requests[1].init.method, 'GET');
+  assert.ok(requests[1].init.signal instanceof AbortSignal);
+
+  windowTarget.dispatch('online');
+  await settle();
+  assert.equal(requests.length, 3);
+
+  documentTarget.dispatch('visibilitychange');
+  await settle();
+  assert.equal(requests.length, 3, 'hidden visibility changes do not refresh');
+
+  documentTarget.visibilityState = 'visible';
+  documentTarget.dispatch('visibilitychange');
+  await settle();
+  assert.equal(requests.length, 4);
+
+  mode = 'deferred';
+  pinned = ['w1'];
+  pendingGet = deferred();
+  windowTarget.dispatch('focus');
+  windowTarget.dispatch('online');
+  documentTarget.dispatch('visibilitychange');
+  await settle();
+  assert.equal(requests.length, 5, 'overlapping lifecycle events share one GET');
+  pendingGet.resolve(response(200, { ok: true, pinnedWorkspaceIds: pinned }));
+  mode = 'ok';
+  pendingGet = null;
+  await settle();
+  assert.equal(contribution.resolve({ workspaceId: 'w1', displayTitle: 'One' }, signal)[0].id, 'unpinWorkspace',
+    'lifecycle refresh updates the cached state');
+
+  windowTarget.dispatch('focus');
+  await settle();
+  assert.equal(requests.length, 6, 'focus after the shared refresh triggers a new GET');
+
+  mode = 'deferred';
+  pendingGet = deferred();
+  windowTarget.dispatch('focus');
+  await settle();
+  assert.equal(requests.length, 7);
+  const refreshSignal = requests[6].init.signal;
+  assert.equal(refreshSignal.aborted, false);
+  client.dispose();
+  assert.equal(refreshSignal.aborted, true, 'dispose aborts the in-flight lifecycle refresh');
+  assert.equal(windowTarget.listenerCount('focus'), 0);
+  assert.equal(windowTarget.listenerCount('online'), 0);
+  assert.equal(documentTarget.listenerCount('visibilitychange'), 0);
+  mode = 'ok';
+  pendingGet = null;
+  windowTarget.dispatch('focus');
+  windowTarget.dispatch('online');
+  documentTarget.dispatch('visibilitychange');
+  await settle();
+  assert.equal(requests.length, 7, 'disposed listeners do not trigger requests');
+});
+
+test('missing or throwing window/document event APIs degrade silently', async () => {
+  const noApis = loadBundle({
+    window: {},
+    document: undefined,
+    fetch: async () => response(200, { ok: true, pinnedWorkspaceIds: [] }),
+  });
+  const noApisClient = createClientContext();
+  assert.doesNotThrow(() => noApis.exports.apply(noApisClient.ctx));
+  await settle();
+  assert.equal(noApisClient.state.menuContribution.resolve(
+    { workspaceId: 'w1', displayTitle: 'One' }, new AbortController().signal)[0].id, 'pinWorkspace');
+  assert.doesNotThrow(() => noApisClient.dispose());
+
+  const throwingWindow = createEventTarget({
+    addEventListener() { throw new Error('listen failed'); },
+    removeEventListener() { throw new Error('remove failed'); },
+  });
+  const throwingDocument = createEventTarget({
+    baseURI: 'http://dsh.local/app/',
+    visibilityState: 'visible',
+    addEventListener() { throw new Error('listen failed'); },
+  });
+  const throwing = loadBundle({
+    window: throwingWindow,
+    document: throwingDocument,
+    fetch: async () => response(200, { ok: true, pinnedWorkspaceIds: [] }),
+  });
+  const throwingClient = createClientContext();
+  assert.doesNotThrow(() => throwing.exports.apply(throwingClient.ctx));
+  await settle();
+  assert.doesNotThrow(() => throwingClient.dispose());
+});
+
+test('unchanged pinned sets do not publish a new snapshot or notify; order-only refreshes keep the cache stable', async () => {
+  const requests = [];
+  let pinned = ['w1', 'w2'];
+  let mode = 'ok';
+  let deferredGet = null;
+  const { exports } = loadBundle({
+    fetch: async (_url, init) => {
+      const method = init.method;
+      requests.push(method);
+      if (method === 'GET') {
+        if (mode === 'deferred') return deferredGet.promise;
+        if (mode === 'reordered') return response(200, { ok: true, pinnedWorkspaceIds: pinned.slice().reverse() });
+        return response(200, { ok: true, pinnedWorkspaceIds: pinned.slice() });
+      }
+      const body = JSON.parse(init.body);
+      if (mode === 'post-same-set') {
+        return response(200, {
+          ok: true,
+          status: body.pinned ? 'pinned' : 'unpinned',
+          pinnedWorkspaceIds: pinned.slice().reverse(),
+        });
+      }
+      pinned = body.pinned
+        ? [body.workspaceId, ...pinned.filter((id) => id !== body.workspaceId)]
+        : pinned.filter((id) => id !== body.workspaceId);
+      return response(200, { ok: true, status: body.pinned ? 'pinned' : 'unpinned', pinnedWorkspaceIds: pinned.slice() });
+    },
+  });
+  const client = createClientContext();
+  exports.apply(client.ctx);
+  await settle();
+  const contribution = client.state.menuContribution;
+  const signal = new AbortController().signal;
+  const source = contribution.observe({ workspaceId: 'w1' })[0];
+  const initialSnapshot = source.getSnapshot();
+  assert.deepEqual([...initialSnapshot.pinnedIds], ['w1', 'w2']);
+  let notifications = 0;
+  const unsubscribe = source.subscribe(() => { notifications += 1; });
+
+  mode = 'reordered';
+  const session = openMenuSession(contribution, { workspaceId: 'w1', displayTitle: 'One' }, signal);
+  assert.equal(session.updates.length, 1);
+  assert.equal(session.actions[0].id, 'unpinWorkspace');
+  await settle();
+  assert.equal(notifications, 0);
+  assert.equal(source.getSnapshot(), initialSnapshot, 'snapshot object is kept on order-only changes');
+  assert.equal(session.updates.length, 1, 'menu observe is not re-run for an unchanged pin set');
+
+  mode = 'ok';
+  const other = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
+  await settle();
+  assert.equal(notifications, 0);
+  assert.equal(other.updates.length, 1);
+  assert.equal(source.getSnapshot(), initialSnapshot);
+
+  mode = 'post-same-set';
+  await session.actions[0].run();
+  await settle();
+  assert.equal(notifications, 0, 'same-set POST does not notify subscribers');
+  assert.equal(source.getSnapshot(), initialSnapshot);
+
+  mode = 'deferred';
+  deferredGet = deferred();
+  const deferredSession = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
+  assert.equal(deferredSession.actions[0].id, 'unpinWorkspace');
+  await settle();
+  mode = 'post-same-set';
+  await other.actions[0].run();
+  await settle();
+  deferredGet.resolve(response(200, { ok: true, pinnedWorkspaceIds: ['w9'] }));
+  deferredGet = null;
+  await settle();
+  assert.equal(notifications, 0, 'stale GET after a newer same-set POST is ignored');
+  assert.equal(source.getSnapshot(), initialSnapshot);
+  assert.equal(contribution.resolve({ workspaceId: 'w9', displayTitle: 'Nine' }, signal)[0].id, 'pinWorkspace');
+
+  pinned = ['w1', 'w3'];
+  mode = 'ok';
+  const changed = openMenuSession(contribution, { workspaceId: 'w3', displayTitle: 'Three' }, signal);
+  await settle();
+  assert.equal(notifications, 1);
+  const changedSnapshot = source.getSnapshot();
+  assert.notEqual(changedSnapshot, initialSnapshot);
+  assert.deepEqual([...changedSnapshot.pinnedIds], ['w1', 'w3']);
+  assert.equal(changed.actions[0].id, 'unpinWorkspace');
+
+  mode = 'reordered';
+  const orderOnly = openMenuSession(contribution, { workspaceId: 'w1', displayTitle: 'One' }, signal);
+  await settle();
+  assert.equal(notifications, 1, 'order-only refresh after a membership change does not notify');
+  assert.equal(source.getSnapshot(), changedSnapshot);
+  assert.equal(orderOnly.actions[0].id, 'unpinWorkspace');
+
+  unsubscribe();
+  session.dispose();
+  other.dispose();
+  deferredSession.dispose();
+  changed.dispose();
+  orderOnly.dispose();
+  client.dispose();
 });
 

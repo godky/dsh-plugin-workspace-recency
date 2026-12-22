@@ -567,7 +567,8 @@ test('startup restores the pinned block even when the summary read fails, throws
     await controller.start();
     assert.deepEqual(host.ids(), ['w2', 'w3', 'w1'], testCase.name);
     assert.deepEqual(host.calls, [['w2', 'w3']], testCase.name);
-    assert.equal(host.listCalls(), 2, `${testCase.name}: startup must enqueue exactly one normalization task`);
+    assert.equal(host.listCalls(), 4,
+      `${testCase.name}: startup snapshot, task snapshot, per-move read and settle read`);
     if (testCase.warning === null) {
       assert.deepEqual(failures, [], testCase.name);
     } else {
@@ -616,7 +617,8 @@ test('invalid user messages leave startup normalization running', async () => {
   await started;
   assert.deepEqual(host.ids(), ['w2', 'w3', 'w1']);
   assert.deepEqual(host.calls, [['w2', 'w3']]);
-  assert.equal(host.listCalls(), 2, 'only the single startup normalization task may read the list once more');
+  assert.equal(host.listCalls(), 4,
+    'startup snapshot, task snapshot, per-move read and settle read are the only list reads');
 });
 
 test('a valid owned user message cancels the startup read and restores the pinned block through its own task', async () => {

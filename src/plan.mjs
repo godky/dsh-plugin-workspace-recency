@@ -49,8 +49,8 @@ export function ownerWorkspaceId(workspaces, sessionId) {
 /**
  * Collect the latest qualifying session activity time per session id.
  * Qualifying summaries are visible (not `subagent` / `side`), unarchived,
- * non-blank, carry a non-empty session id and a finite numeric `updatedAt`;
- * duplicate rows for one session keep the maximum.
+ * non-blank, carry a non-empty session id and a non-negative finite numeric
+ * `updatedAt`; duplicate rows for one session keep the maximum.
  *
  * @param {unknown} summaries - session list rows.
  * @param {readonly string[]} archivedSessionIds - registry-global archived session set.
@@ -66,7 +66,7 @@ export function latestSessionActivity(summaries, archivedSessionIds) {
     const sessionId = summary.sessionId;
     if (typeof sessionId !== 'string' || sessionId === '' || archived.has(sessionId)) continue;
     const updatedAt = summary.updatedAt;
-    if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) continue;
+    if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt < 0) continue;
     const previous = latestBySession.get(sessionId);
     if (previous === undefined || updatedAt > previous) latestBySession.set(sessionId, updatedAt);
   }
@@ -286,30 +286,18 @@ export function normalizePinnedWorkspaceIds(workspaces, pinnedIds) {
   return result;
 }
 
-/**
- * Plan the minimal DOM-insertBefore-like moves that turn the current registry
- * order into the desired order: pinned workspaces form the leading block
- * sorted by latest qualifying session activity (ties/unknowns keep stored pin
- * order), then the unpinned workspaces in their existing order with the
- * optional activity target moved to the front of the unpinned block. A pinned
- * target moves to the front of the pinned block because it is the newest
- * activity.
- *
- * @param {readonly {id: string}[]} workspaces - current registry order.
- * @param {readonly string[]} pinnedIds - pinned ids in stored pin order, most recently pinned first.
- * @param {string | undefined} [targetId] - workspace of the most recent user activity.
- * @param {ReadonlyMap<string, number | {realtime: number}> | Record<string, number | {realtime: number}> | undefined} [activityByWorkspace] - latest activity per workspace id (summary timestamps or realtime markers).
- * @returns {{id: string, beforeId: string | undefined}[]} ordered writes to apply.
- */
-export function planWorkspaceOrderMoves(workspaces, pinnedIds, targetId, activityByWorkspace) {
-  if (!Array.isArray(workspaces)) return [];
+function collectWorkspaceIds(workspaces) {
+  if (!Array.isArray(workspaces)) return undefined;
   const ids = [];
   for (const workspace of workspaces) {
-    if (workspace === null || typeof workspace !== 'object' || typeof workspace.id !== 'string' || workspace.id === '') return [];
-    if (ids.includes(workspace.id)) return [];
+    if (workspace === null || typeof workspace !== 'object' || typeof workspace.id !== 'string' || workspace.id === '') return undefined;
+    if (ids.includes(workspace.id)) return undefined;
     ids.push(workspace.id);
   }
-  if (ids.length < 2) return [];
+  return ids;
+}
+
+function desiredWorkspaceOrder(workspaces, ids, pinnedIds, targetId, activityByWorkspace) {
   const pinned = normalizePinnedWorkspaceIds(workspaces, pinnedIds);
   const orderedPinned = orderPinnedWorkspaceIds(pinned, activityByWorkspace);
   if (typeof targetId === 'string' && targetId !== '') {
@@ -328,17 +316,71 @@ export function planWorkspaceOrderMoves(workspaces, pinnedIds, targetId, activit
       unpinned.unshift(targetId);
     }
   }
-  const desired = [...orderedPinned, ...unpinned];
-  const actual = [...ids];
-  const moves = [];
+  return [...orderedPinned, ...unpinned];
+}
+
+/**
+ * Plan the next single DOM-insertBefore-like move that moves the current
+ * registry order one step toward the desired order: pinned workspaces form
+ * the leading block sorted by latest qualifying session activity
+ * (ties/unknowns keep stored pin order), then the unpinned workspaces in
+ * their existing order with the optional activity target moved to the front
+ * of the unpinned block. A pinned target moves to the front of the pinned
+ * block because it is the newest activity. Missing targets or pinned ids are
+ * ignored, so a concurrent delete after planning cannot leave a stale anchor
+ * in this result.
+ *
+ * @param {readonly {id: string}[]} workspaces - current registry order.
+ * @param {readonly string[]} pinnedIds - pinned ids in stored pin order, most recently pinned first.
+ * @param {string | undefined} [targetId] - workspace of the most recent user activity.
+ * @param {ReadonlyMap<string, number | {realtime: number}> | Record<string, number | {realtime: number}> | undefined} [activityByWorkspace] - latest activity per workspace id (summary timestamps or realtime markers).
+ * @returns {{id: string, beforeId: string | undefined} | undefined} next write to apply, or undefined when already ordered.
+ */
+export function planNextWorkspaceOrderMove(workspaces, pinnedIds, targetId, activityByWorkspace) {
+  const ids = collectWorkspaceIds(workspaces);
+  if (ids === undefined || ids.length < 2) return undefined;
+  const desired = desiredWorkspaceOrder(workspaces, ids, pinnedIds, targetId, activityByWorkspace);
   for (let index = 0; index < desired.length; index += 1) {
     const want = desired[index];
-    if (actual[index] === want) continue;
-    const from = actual.indexOf(want);
-    if (from < 0) continue;
-    actual.splice(from, 1);
-    actual.splice(index, 0, want);
-    moves.push({ id: want, beforeId: actual[index + 1] });
+    if (ids[index] === want) continue;
+    if (!ids.includes(want)) continue;
+    // The already-matched prefix means `want` currently sits after `index`;
+    // inserting it before `ids[index]` is the same write as the multi-move
+    // planner would emit for this position.
+    return { id: want, beforeId: ids[index] };
+  }
+  return undefined;
+}
+
+/**
+ * Plan the minimal DOM-insertBefore-like moves that turn the current registry
+ * order into the desired order by repeatedly applying the next single move.
+ *
+ * @param {readonly {id: string}[]} workspaces - current registry order.
+ * @param {readonly string[]} pinnedIds - pinned ids in stored pin order, most recently pinned first.
+ * @param {string | undefined} [targetId] - workspace of the most recent user activity.
+ * @param {ReadonlyMap<string, number | {realtime: number}> | Record<string, number | {realtime: number}> | undefined} [activityByWorkspace] - latest activity per workspace id (summary timestamps or realtime markers).
+ * @returns {{id: string, beforeId: string | undefined}[]} ordered writes to apply.
+ */
+export function planWorkspaceOrderMoves(workspaces, pinnedIds, targetId, activityByWorkspace) {
+  if (!Array.isArray(workspaces)) return [];
+  const moves = [];
+  const maxSteps = Math.max(workspaces.length, 2);
+  let current = workspaces;
+  for (let step = 0; step < maxSteps; step += 1) {
+    const move = planNextWorkspaceOrderMove(current, pinnedIds, targetId, activityByWorkspace);
+    if (move === undefined) break;
+    moves.push(move);
+    const item = current.find((workspace) => workspace?.id === move.id);
+    const without = current.filter((workspace) => workspace?.id !== move.id);
+    if (move.beforeId === undefined) {
+      current = [...without, item];
+    } else {
+      const at = without.findIndex((workspace) => workspace?.id === move.beforeId);
+      current = at < 0
+        ? [...without, item]
+        : [...without.slice(0, at), item, ...without.slice(at)];
+    }
   }
   return moves;
 }

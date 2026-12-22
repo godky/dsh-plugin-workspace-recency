@@ -362,7 +362,8 @@ test('burst workspace order events coalesce into one reconciliation', async () =
   assert.deepEqual(host.ids(), ['p1', 'w3', 'w2', 'w1', 'u1', 'u2']);
   assert.equal(host.calls.insertBefore.length, 1);
   assert.equal(host.calls.insertBefore[0][0], 'p1');
-  assert.equal(host.calls.list, listsBefore + 1, 'one coalesced task reads the list once');
+  assert.equal(host.calls.list, listsBefore + 3,
+    'one coalesced task reads once, then re-reads before the move and to confirm the settled order');
   host.dispose();
 });
 
@@ -381,7 +382,8 @@ test('self writes triggered by insertBefore cause at most one trailing empty che
 
   assert.deepEqual(host.ids(), ['p1', 'w-new', 'u1']);
   assert.deepEqual(host.calls.insertBefore, [['p1', 'w-new']], 'self events must not trigger repeated writes');
-  assert.equal(host.calls.list, listsBefore + 2, 'normalization read plus one empty check');
+  assert.equal(host.calls.list, listsBefore + 5,
+    'normalization task read, per-move read, settle read plus one trailing empty-check task (task read and settle read)');
   const counts = [host.calls.list, host.calls.insertBefore.length];
   await drain(8);
   assert.deepEqual([host.calls.list, host.calls.insertBefore.length], counts, 'no further loop activity');
@@ -666,7 +668,8 @@ test('official timing: own writes emit domain/changed before the registry publis
 
     assert.deepEqual(host.ids(), ['p1', 'w-new', 'u1'], staleWriteDelay);
     assert.deepEqual(host.calls.insertBefore, [['p1', 'w-new']], staleWriteDelay);
-    assert.equal(host.calls.list, listsBefore + 2, `${staleWriteDelay}: one normalize read plus one empty check`);
+    assert.equal(host.calls.list, listsBefore + 5,
+      `${staleWriteDelay}: normalize task read, per-move read, settle read plus one trailing empty-check task (task read and settle read)`);
     const counts = [host.calls.list, host.calls.insertBefore.length];
     await drain(8);
     assert.deepEqual([host.calls.list, host.calls.insertBefore.length], counts, staleWriteDelay);
@@ -755,9 +758,60 @@ test('failed pin and unpin saves report PIN_FAILED and leave pins and order unch
 
 test('pin and unpin report PIN_FAILED when the post-save workspace list read fails', async () => {
   for (const operation of ['pin', 'unpin']) {
+    for (const mode of ['throws', 'null', 'malformed-rows']) {
+      const host = createEventHost({
+        pinned: operation === 'unpin' ? ['w2'] : [],
+        workspaces: [{ id: 'w1', sessionIds: ['s1'] }, { id: 'w2', sessionIds: ['s2'] }],
+      });
+      const failures = [];
+      const controller = createRecencyController({
+        workspaceRegistry: host.registry,
+        sessionController: host.ctx.sessionController,
+        pinStore: host.pinStore,
+        reportFailure: (failure) => failures.push(failure),
+      });
+      const originalList = host.registry.list.bind(host.registry);
+      let listCalls = 0;
+      host.registry.list = () => {
+        listCalls += 1;
+        if (listCalls >= 2) {
+          if (mode === 'throws') {
+            throw Object.assign(new Error('list read failed after save'), { name: 'ListReadError' });
+          }
+          if (mode === 'null') return null;
+          return [...originalList(), null];
+        }
+        return originalList();
+      };
+      const outcome = operation === 'pin'
+        ? await controller.pinWorkspace('w2')
+        : await controller.unpinWorkspace('w2');
+      const label = `${operation}:${mode}`;
+      assert.equal(outcome.status, operation === 'pin' ? 'pinned' : 'unpinned', label);
+      assert.equal(failures.length, 1, label);
+      assert.equal(failures[0].code, ERROR_CODES.PIN_FAILED, label);
+      assert.equal(failures[0].name,
+        mode === 'throws' ? 'ListReadError' : 'WorkspaceRegistryReadError', label);
+      if (operation === 'pin') assert.deepEqual(host.ids(), ['w2', 'w1'], label);
+      else assert.deepEqual(host.ids(), ['w1', 'w2'], label);
+      assert.ok(listCalls >= (operation === 'pin' ? 4 : 3),
+        `${label}: apply reads are attempted and fall back to the snapshot`);
+      controller.dispose();
+      host.dispose();
+    }
+  }
+});
+
+test('pin completes multiple normalization moves from the fallback order when list reads keep failing', async () => {
+  for (const mode of ['throws', 'null', 'malformed-rows']) {
     const host = createEventHost({
-      pinned: operation === 'unpin' ? ['w2'] : [],
-      workspaces: [{ id: 'w1', sessionIds: ['s1'] }, { id: 'w2', sessionIds: ['s2'] }],
+      pinned: ['p1', 'p2'],
+      workspaces: [
+        { id: 'p2', sessionIds: [] },
+        { id: 'p1', sessionIds: [] },
+        { id: 'u1', sessionIds: [] },
+        { id: 'u2', sessionIds: [] },
+      ],
     });
     const failures = [];
     const controller = createRecencyController({
@@ -770,19 +824,61 @@ test('pin and unpin report PIN_FAILED when the post-save workspace list read fai
     let listCalls = 0;
     host.registry.list = () => {
       listCalls += 1;
-      if (listCalls === 2) {
-        throw Object.assign(new Error('list read failed after save'), { name: 'ListReadError' });
+      if (listCalls >= 2) {
+        if (mode === 'throws') {
+          throw Object.assign(new Error('list unavailable after pin save'), { name: 'ListReadError' });
+        }
+        if (mode === 'null') return null;
+        return [...originalList(), null];
       }
       return originalList();
     };
-    const outcome = operation === 'pin'
-      ? await controller.pinWorkspace('w2')
-      : await controller.unpinWorkspace('w2');
-    assert.equal(outcome.status, operation === 'pin' ? 'pinned' : 'unpinned', operation);
-    assert.ok(failures.some((failure) => failure.code === ERROR_CODES.PIN_FAILED
-      && failure.name === 'ListReadError'), operation);
-    if (operation === 'pin') assert.deepEqual(host.ids(), ['w2', 'w1']);
-    else assert.deepEqual(host.ids(), ['w1', 'w2']);
+    const outcome = await controller.pinWorkspace('u1');
+    assert.equal(outcome.status, 'pinned', mode);
+    assert.deepEqual(host.ids(), ['u1', 'p1', 'p2', 'u2'], mode);
+    assert.deepEqual(host.calls.insertBefore, [['u1', 'p2'], ['p1', 'p2']], mode);
+    assert.equal(failures.length, 1, `${mode}: only the post-save read failure is reported`);
+    assert.equal(failures[0].code, ERROR_CODES.PIN_FAILED, mode);
+    assert.equal(failures[0].name,
+      mode === 'throws' ? 'ListReadError' : 'WorkspaceRegistryReadError', mode);
+    assert.ok(listCalls >= 4, `${mode}: each remaining step still attempts a fresh registry read`);
+    controller.dispose();
+    host.dispose();
+  }
+});
+
+test('apply uses the validated snapshot when its first list read throws or is malformed', async () => {
+  for (const mode of ['throws', 'non-array', 'malformed-rows']) {
+    const host = createEventHost({
+      pinned: [],
+      workspaces: [{ id: 'w1', sessionIds: [] }, { id: 'w2', sessionIds: [] }],
+    });
+    const failures = [];
+    const controller = createRecencyController({
+      workspaceRegistry: host.registry,
+      sessionController: host.ctx.sessionController,
+      pinStore: host.pinStore,
+      reportFailure: (failure) => failures.push(failure),
+    });
+    const originalList = host.registry.list.bind(host.registry);
+    let listCalls = 0;
+    host.registry.list = () => {
+      listCalls += 1;
+      if (listCalls === 1) return originalList();
+      if (listCalls === 2) return originalList().reverse();
+      if (listCalls === 3) {
+        if (mode === 'throws') {
+          throw Object.assign(new Error('first apply list read failed'), { name: 'ListReadError' });
+        }
+        if (mode === 'non-array') return null;
+        return [...originalList(), null];
+      }
+      return originalList();
+    };
+    const outcome = await controller.pinWorkspace('w1');
+    assert.equal(outcome.status, 'pinned', mode);
+    assert.deepEqual(host.calls.insertBefore, [['w1', 'w2']], mode);
+    assert.equal(failures.length, 0, `${mode}: valid snapshot fallback must not report a failure`);
     controller.dispose();
     host.dispose();
   }

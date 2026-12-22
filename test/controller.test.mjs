@@ -264,6 +264,170 @@ test('startup sync re-reads the current registry order after the summary read re
   second.dispose();
 });
 
+test('re-reads the registry before every move and recovers when a concurrent change invalidates the old anchor', async () => {
+  const host = createHost({
+    workspaces: [
+      { id: 'u1', sessionIds: ['s1'] },
+      { id: 'p1', sessionIds: ['sp1'] },
+      { id: 'p2', sessionIds: ['sp2'] },
+      { id: 'u2', sessionIds: ['s2'] },
+    ],
+    summaries: [
+      { sessionId: 'sp1', updatedAt: 20 },
+      { sessionId: 'sp2', updatedAt: 50 },
+      { sessionId: 's1', updatedAt: 5 },
+      { sessionId: 's2', updatedAt: 1 },
+    ],
+  });
+  const originalInsert = host.ctx.workspaceRegistry.insertBefore;
+  let inserts = 0;
+  host.ctx.workspaceRegistry.insertBefore = async (id, beforeId) => {
+    const result = await originalInsert(id, beforeId);
+    inserts += 1;
+    if (inserts === 1) {
+      // Another actor moves the old plan's anchor back to the front.
+      const anchor = host.order.find((workspace) => workspace.id === 'u1');
+      host.order.splice(0, host.order.length, anchor, ...host.order.filter((workspace) => workspace.id !== 'u1'));
+    }
+    return result;
+  };
+  const controller = createRecencyController({
+    workspaceRegistry: host.ctx.workspaceRegistry,
+    sessionController: host.sessionController,
+    pinStore: { load: () => ['p1', 'p2'], save: async () => {} },
+  });
+  await controller.start();
+  assert.deepEqual(host.order.map((workspace) => workspace.id), ['p2', 'p1', 'u1', 'u2']);
+  assert.deepEqual(host.calls.insertBefore, [
+    ['p2', 'u1'],
+    ['p2', 'u1'],
+    ['p1', 'u1'],
+  ], 'the stale plan is recomputed from fresh registry reads after the external change');
+  assert.deepEqual(host.warnings, []);
+  controller.dispose();
+  host.dispose();
+});
+
+test('a target workspace that disappears after a move is ignored and the pinned block still settles', async () => {
+  const host = createHost({
+    workspaces: [
+      { id: 'u1', sessionIds: ['s1'] },
+      { id: 'p1', sessionIds: ['sp1'] },
+      { id: 'u2', sessionIds: ['s2'] },
+      { id: 'u3', sessionIds: ['s3'] },
+    ],
+    summaries: [
+      { sessionId: 's1', updatedAt: 10 },
+      { sessionId: 'sp1', updatedAt: 5 },
+      { sessionId: 's2', updatedAt: 20 },
+      { sessionId: 's3', updatedAt: 30 },
+    ],
+  });
+  const originalInsert = host.ctx.workspaceRegistry.insertBefore;
+  let inserts = 0;
+  host.ctx.workspaceRegistry.insertBefore = async (id, beforeId) => {
+    const result = await originalInsert(id, beforeId);
+    inserts += 1;
+    if (inserts === 1) {
+      const at = host.order.findIndex((workspace) => workspace.id === 'u3');
+      if (at >= 0) host.order.splice(at, 1);
+    }
+    return result;
+  };
+  const controller = createRecencyController({
+    workspaceRegistry: host.ctx.workspaceRegistry,
+    sessionController: host.sessionController,
+    pinStore: { load: () => ['p1'], save: async () => {} },
+  });
+  await controller.start();
+  assert.deepEqual(host.order.map((workspace) => workspace.id), ['p1', 'u1', 'u2']);
+  assert.deepEqual(host.calls.insertBefore, [['p1', 'u1']],
+    'the vanished target must not produce a stale insertBefore');
+  assert.deepEqual(host.warnings, []);
+  controller.dispose();
+  host.dispose();
+});
+
+test('the reorder loop stops at the bounded step limit and reports an unsettled pass', async () => {
+  const host = createHost({
+    workspaces: [
+      { id: 'u1', sessionIds: ['s1'] },
+      { id: 'u2', sessionIds: ['s2'] },
+      { id: 'u3', sessionIds: ['s3'] },
+    ],
+    summaries: [
+      { sessionId: 's1', updatedAt: 10 },
+      { sessionId: 's2', updatedAt: 20 },
+      { sessionId: 's3', updatedAt: 30 },
+    ],
+  });
+  const originalInsert = host.ctx.workspaceRegistry.insertBefore;
+  host.ctx.workspaceRegistry.insertBefore = async (id, beforeId) => {
+    const result = await originalInsert(id, beforeId);
+    const reset = ['u1', 'u2', 'u3'].map((workspaceId) => host.order.find((workspace) => workspace.id === workspaceId));
+    host.order.splice(0, host.order.length, ...reset);
+    return result;
+  };
+  const failures = [];
+  const controller = createRecencyController({
+    workspaceRegistry: host.ctx.workspaceRegistry,
+    sessionController: host.sessionController,
+    reportFailure: (failure) => failures.push(failure),
+  });
+  await controller.start();
+  assert.equal(host.calls.insertBefore.length, 3,
+    'at most max(workspace count, 2) moves per reorder pass');
+  assert.equal(failures.length, 1, 'an unsettled pass reports exactly one sanitized failure');
+  assert.equal(failures[0].code, ERROR_CODES.REORDER_FAILED);
+  assert.equal(failures[0].name, 'WorkspaceOrderUnsettledError');
+  assert.equal(failures[0].message, 'workspace order did not settle within the step limit');
+  controller.dispose();
+  host.dispose();
+});
+
+test('a message reorder that hits the step limit reports once and does not cancel startup sync', async () => {
+  const host = createHost({
+    workspaces: [
+      { id: 'u1', sessionIds: ['s1'] },
+      { id: 'u2', sessionIds: ['s2'] },
+      { id: 'u3', sessionIds: ['s3'] },
+    ],
+  });
+  let startupSignal;
+  host.ctx.sessionController.list = (_request, signal) => {
+    startupSignal = signal;
+    return new Promise(() => {});
+  };
+  const originalInsert = host.ctx.workspaceRegistry.insertBefore;
+  host.ctx.workspaceRegistry.insertBefore = async (id, beforeId) => {
+    const result = await originalInsert(id, beforeId);
+    const reset = ['u1', 'u2', 'u3'].map((workspaceId) => host.order.find((workspace) => workspace.id === workspaceId));
+    host.order.splice(0, host.order.length, ...reset);
+    return result;
+  };
+  const failures = [];
+  const controller = createRecencyController({
+    workspaceRegistry: host.ctx.workspaceRegistry,
+    sessionController: host.sessionController,
+    reportFailure: (failure) => failures.push(failure),
+  });
+  const starting = controller.start();
+  assert.ok(startupSignal, 'startup summary read must be in flight');
+  controller.onSessionEvent({ id: 's3' }, userMessage('s3').event);
+  await settle();
+  assert.equal(host.calls.insertBefore.length, 3,
+    'message reorder still stops at max(workspace count, 2) moves');
+  assert.equal(failures.length, 1, 'an unsettled message reorder reports exactly one failure');
+  assert.equal(failures[0].code, ERROR_CODES.REORDER_FAILED);
+  assert.equal(failures[0].name, 'WorkspaceOrderUnsettledError');
+  assert.equal(failures[0].message, 'workspace order did not settle within the step limit');
+  assert.equal(startupSignal.aborted, false,
+    'an unsettled message reorder must not cancel the startup sync');
+  controller.dispose();
+  host.dispose();
+  await starting;
+});
+
 test('a user message reorders immediately while a hanging startup scan ignores cancellation', async () => {
   const host = createHost({
     workspaces: [
