@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 - 2026-12-22
 
-- 客户端为已置顶工作区在侧边栏工作区行上新增图钉标识：按官方工作区行 `data-row-key="workspace:<workspaceId>"` 与缓存的 `pinnedWorkspaceIds` 做 DOM 增强（`MutationObserver` 监听行变化，跳过 ungrouped 与无法可靠映射或无标题结构的行），使用内联 SVG、`pointer-events: none` 且同一行不重复插入；置顶/取消置顶与后台刷新后同步增删，DOM/`MutationObserver` 不可用或结构变化时静默降级，插件停用时断开观察并清理全部注入节点；补充离线 DOM 测试与中英文文档说明。
+- 客户端为已置顶工作区在侧边栏工作区行上新增图钉标识：按官方工作区行 `data-row-key="workspace:<workspaceId>"` 映射与缓存的 `pinnedWorkspaceIds` 做 DOM 增强（`MutationObserver` 监听行变化，通过标题/操作区结构定位并跳过 ungrouped 与无法可靠映射或无标题结构的行），使用内联 SVG 图钉、`pointer-events: none` / `flex-shrink: 0` / `aria-hidden` 且同一行不重复插入；置顶/取消置顶及后台刷新后随状态同步增删，`document` / `MutationObserver` 不可用或侧边栏结构变化时静默降级不显示，插件停用时断开观察并清理全部注入节点，不影响右键菜单与置顶路由请求。
+- 新增 fake document / MutationObserver / Element 离线测试，覆盖图钉插入、非置顶/ungrouped/无法映射行不误标、多行与重复 mutation 不重复插入、pin/unpin/后台刷新更新、动态行重渲染、dispose 清理及 DOM/Observer 缺失静默降级；同步更新中英文 README、详情页、包形态守卫与 CHANGELOG。
 
 ## 0.2.1 - 2026-12-22
 
