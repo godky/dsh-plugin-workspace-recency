@@ -92,6 +92,13 @@ function checkDetailPage(locale, language) {
   assert.match(content, /## (?:使用方式|Usage)/u);
   assert.match(content, /置顶|\bpin(?:ned)?\b/iu, `${language} detail page must document workspace pinning`);
   assert.match(content, /图钉标识|pin marker/iu, `${language} detail page must document the pinned-row marker`);
+  if (language === 'zh') {
+    assert.match(content, /最近[^\n]*会话[^\n]*活跃时间|最近会话排序/u,
+      'zh detail page must document recent-session pinned ordering');
+  } else {
+    assert.match(content, /recent-session order|recent session activity/iu,
+      'en detail page must document recent-session pinned ordering');
+  }
 }
 
 function checkReadme(text, language) {
@@ -107,6 +114,9 @@ function checkReadme(text, language) {
     assert.match(text, /图钉标识/u, 'zh README must document the pinned-row pin marker');
     assert.match(text, /DOM 增强/u, 'zh README must describe the pin marker as a DOM enhancement');
     assert.match(text, /结构变化时自动降级/u, 'zh README must document marker degradation on sidebar DOM changes');
+    assert.match(text, /最近[^\n]*会话[^\n]*活跃时间/u, 'zh README must document recent-session pinned ordering');
+    assert.match(text, /取消置顶[^\n]*剩余置顶区块[^\n]*排序/u, 'zh README must document sorted remaining pins after unpin');
+    assert.doesNotMatch(text, /按最近一次置顶的先后/u, 'zh README must not keep the old most-recently-pinned ordering');
   } else {
     assert.match(text, /^Status: Ready$/mu, 'en README must declare Status: Ready');
     assert.match(text, /verified[^\n]*real\s+DSH\s+host|real\s+DSH\s+host[^\n]*verified/iu,
@@ -121,6 +131,12 @@ function checkReadme(text, language) {
     assert.match(text, /pin marker/iu, 'en README must document the pinned-row pin marker');
     assert.match(text, /DOM enhancement/iu, 'en README must describe the pin marker as a DOM enhancement');
     assert.match(text, /silently (?:degrades|hides)/iu, 'en README must document marker degradation on sidebar DOM changes');
+    assert.match(text, /most recent qualifying session activity/iu,
+      'en README must document recent-session pinned ordering');
+    assert.match(text, /remaining pinned block stays[^\n]*sorted by recent session activity/iu,
+      'en README must document sorted remaining pins after unpin');
+    assert.doesNotMatch(text, /pinned block keeps its pin order/iu,
+      'en README must not keep the old pinned-order behavior');
   }
   assert.match(text, /node --test/u, `${language} README must document how to run tests`);
   assert.match(text, /dsh plugin --profile \S+ add dsh-plugin-workspace-recency/u,

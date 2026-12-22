@@ -7,9 +7,11 @@
  */
 import { ERROR_CODES, describeFailure } from './errors.mjs';
 import {
+  compareWorkspaceActivity,
   isHiddenSessionOrigin,
   isUserMessageEvent,
-  latestActiveWorkspaceId,
+  latestActiveWorkspaceIdFromActivity,
+  latestSessionActivity,
   normalizePinnedWorkspaceIds,
   ownerWorkspaceId,
   parseWorkspaceOrderChange,
@@ -120,6 +122,12 @@ export function createRecencyController({
   let startupCancelled = false;
   let cancelStartupRead = null;
   let pinnedIds = [];
+  // Session-level activity contributions: sessionId -> { summaryAt?, realtime? }.
+  // Workspace activity is derived from current ownership and archived state
+  // whenever an order is planned, so archiving a session drops its cached
+  // contribution on the next reorder (reconcile, pin/unpin or message).
+  const activityBySession = new Map();
+  let realtimeClock = 0;
   let tail = Promise.resolve();
   let knownOrder = null;
   let reconcileScheduled = false;
@@ -169,6 +177,61 @@ export function createRecencyController({
 
   const isArchived = (sessionId) => readArchivedSessionIds().includes(sessionId);
 
+  const rememberSummaryActivity = (workspaces, summaries, archivedSessionIds) => {
+    const latestBySession = latestSessionActivity(summaries, archivedSessionIds);
+    if (latestBySession.size === 0 || !Array.isArray(workspaces)) return;
+    const owned = new Set();
+    for (const workspace of workspaces) {
+      if (workspace === null || typeof workspace !== 'object'
+        || typeof workspace.id !== 'string' || workspace.id === ''
+        || !Array.isArray(workspace.sessionIds)) continue;
+      for (const sessionId of workspace.sessionIds) {
+        if (typeof sessionId === 'string' && latestBySession.has(sessionId)) owned.add(sessionId);
+      }
+    }
+    for (const sessionId of owned) {
+      const updatedAt = latestBySession.get(sessionId);
+      const entry = activityBySession.get(sessionId) ?? {};
+      if (entry.summaryAt === undefined || updatedAt > entry.summaryAt) {
+        entry.summaryAt = updatedAt;
+        activityBySession.set(sessionId, entry);
+      }
+    }
+  };
+
+  // Realtime messages have no timestamp payload; allocate a globally monotonic
+  // sequence that always ranks above every startup summary timestamp while
+  // preserving the order among multiple live messages.
+  const rememberRealtimeActivity = (sessionId) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return;
+    realtimeClock += 1;
+    const entry = activityBySession.get(sessionId) ?? {};
+    entry.realtime = realtimeClock;
+    activityBySession.set(sessionId, entry);
+  };
+
+  const currentActivityByWorkspace = (workspaces) => {
+    const activity = new Map();
+    if (!Array.isArray(workspaces)) return activity;
+    const archived = new Set(readArchivedSessionIds());
+    for (const workspace of workspaces) {
+      if (workspace === null || typeof workspace !== 'object'
+        || typeof workspace.id !== 'string' || workspace.id === ''
+        || !Array.isArray(workspace.sessionIds)) continue;
+      let best;
+      for (const sessionId of workspace.sessionIds) {
+        if (typeof sessionId !== 'string' || sessionId === '' || archived.has(sessionId)) continue;
+        const entry = activityBySession.get(sessionId);
+        if (entry === undefined) continue;
+        const candidate = entry.realtime !== undefined ? { realtime: entry.realtime } : entry.summaryAt;
+        if (candidate === undefined) continue;
+        if (best === undefined || compareWorkspaceActivity(candidate, best) > 0) best = candidate;
+      }
+      if (best !== undefined) activity.set(workspace.id, best);
+    }
+    return activity;
+  };
+
   const rememberKnownOrder = (workspaces) => {
     const ids = workspaceOrderIdsFromList(workspaces);
     if (ids !== undefined) knownOrder = ids;
@@ -191,9 +254,9 @@ export function createRecencyController({
     return run;
   };
 
-  const applyPlannedOrder = async (workspaces, targetId) => {
+  const applyPlannedOrder = async (workspaces, targetId, activity = currentActivityByWorkspace(workspaces)) => {
     const initialIds = rememberKnownOrder(workspaces);
-    const moves = planWorkspaceOrderMoves(workspaces, pinnedIds, targetId);
+    const moves = planWorkspaceOrderMoves(workspaces, pinnedIds, targetId, activity);
     if (moves.length === 0) return { ok: true, changed: false };
     let expected = initialIds !== undefined ? [...initialIds] : undefined;
     let changed = false;
@@ -345,6 +408,7 @@ export function createRecencyController({
       const order = rememberKnownOrder(workspaces);
       const owner = ownerWorkspaceId(workspaces, sessionId);
       if (owner === undefined) return;
+      rememberRealtimeActivity(sessionId);
       const result = await applyPlannedOrder(workspaces, owner);
       if (!disposed && result.ok && order !== undefined) cancelStartup();
     });
@@ -421,12 +485,12 @@ export function createRecencyController({
       const workspaces = workspaceRegistry.list();
       if (!Array.isArray(workspaces)) return;
       rememberKnownOrder(workspaces);
-      if (workspaces.length < 2) return;
       const archived = readArchivedSessionIds();
-      const summaryTarget = summaries === null
-        ? undefined
-        : latestActiveWorkspaceId(workspaces, summaries, archived, pinnedIds);
-      await applyPlannedOrder(workspaces, summaryTarget);
+      if (summaries !== null) rememberSummaryActivity(workspaces, summaries, archived);
+      if (workspaces.length < 2) return;
+      const activity = currentActivityByWorkspace(workspaces);
+      const target = latestActiveWorkspaceIdFromActivity(workspaces, activity, pinnedIds);
+      await applyPlannedOrder(workspaces, target, activity);
     });
   };
 

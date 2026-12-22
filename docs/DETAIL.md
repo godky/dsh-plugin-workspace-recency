@@ -1,18 +1,18 @@
 # Recent Workspace First
 
-Keeps your most recently active workspace at the top of the sidebar, and pins favorite workspaces in a fixed top section.
+Keeps your most recently active workspace at the top of the sidebar and pins favorites in a fixed top section.
 
 ## Features
 
-- **Move to top on message**: send a user message in a workspace and it moves to the front of the unpinned workspaces.
-- **Pin workspaces**: right-click a workspace row (or its "..." menu) and choose **Pin workspace**; pinned workspaces always lead in most-recently-pinned order with the official icon; **Unpin workspace** returns it to the unpinned section while remaining pins stay on top.
-- **New workspaces and drags**: order changes immediately restore the pinned section; new workspaces land first in the unpinned section.
-- **Tidy up on launch**: every launch restores the pinned section and moves the latest active unpinned workspace forward.
-- **Order only**: sessions, workspace titles and archive state stay untouched. Disabling stops automatic adjustment and keeps the order; pins stay saved for the next enable.
+- **Move to top on message**: a message in an unpinned workspace moves it to the front of the unpinned section; in a pinned workspace it moves to the front of the pinned section.
+- **Pin workspaces**: use the workspace row menu to choose **Pin workspace** or **Unpin workspace**. Pinned workspaces lead in recent-session order (newest qualifying session first); pins without activity info follow active pins in most-recently-pinned order. Unpinning puts the workspace first in the unpinned section while remaining pins stay sorted on top.
+- **New workspaces and drags**: order changes restore the pinned section in recent-session order; new workspaces land first in the unpinned section.
+- **Launch**: each launch restores the pinned section in recent-session order and moves the latest active unpinned workspace forward; if summaries cannot be read, stored pin order is kept.
+- **Order only**: sessions, titles and archive state stay untouched. Disabling stops automatic adjustment and keeps the order and saved pins.
 
 ## Usage
 
-1. Make sure the plugin is enabled under Settings → Plugins.
-2. Right-click a workspace row (or open its "..." menu) and choose Pin workspace / Unpin workspace. Pinned rows show a pin marker (hidden if sidebar DOM changes).
-3. A message in an unpinned workspace moves it to the top of the unpinned section; messages in a pinned workspace do not change the pinned order.
-4. Dragging keeps the pinned section on top; disable the plugin under Settings → Plugins for full manual control.
+1. Enable the plugin under Settings → Plugins.
+2. Use the workspace row menu to pin or unpin; pinned rows show a pin marker (hidden if the sidebar DOM changes).
+3. Messages reorder their section as above.
+4. Dragging keeps the pinned section sorted on top; disable the plugin for full manual control.

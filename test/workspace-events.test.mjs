@@ -256,7 +256,7 @@ test('domain/changed normalizes the pinned block after a stale-read new workspac
   host.dispose();
 });
 
-test('multiple pinned workspaces stay in pin order and a new workspace lands first in the unpinned section', async () => {
+test('multiple pinned workspaces fall back to stored pin order without activity and a new workspace lands first unpinned', async () => {
   const host = createEventHost({
     pinned: ['p1', 'p2'],
     workspaces: [
@@ -786,4 +786,145 @@ test('pin and unpin report PIN_FAILED when the post-save workspace list read fai
     controller.dispose();
     host.dispose();
   }
+});
+
+test('startup sorts the pinned block by summary activity and domain changes preserve it', async () => {
+  const host = createEventHost({
+    pinned: ['p1', 'p2'],
+    workspaces: [
+      { id: 'p1', sessionIds: ['s1'] },
+      { id: 'p2', sessionIds: ['s2'] },
+      { id: 'u1', sessionIds: ['s3'] },
+      { id: 'u2', sessionIds: ['s4'] },
+    ],
+    summaries: [
+      { sessionId: 's1', updatedAt: 10 },
+      { sessionId: 's2', updatedAt: 50 },
+      { sessionId: 's3', updatedAt: 5 },
+      { sessionId: 's4', updatedAt: 1 },
+    ],
+  });
+  apply(host.ctx);
+  await drain();
+  assert.deepEqual(host.ids(), ['p2', 'p1', 'u1', 'u2']);
+
+  host.calls.insertBefore.length = 0;
+  host.emitGlobalWithOrder(['p1', 'u2', 'p2', 'u1'], { stale: true });
+  await drain();
+  assert.deepEqual(host.ids(), ['p2', 'p1', 'u2', 'u1'],
+    'manual drag cannot push the pinned block back into stored pin order');
+  assert.deepEqual(host.calls.insertBefore, [['p2', 'p1']],
+    'only the pinned block is restored and dragged unpinned order is kept');
+
+  host.calls.insertBefore.length = 0;
+  host.prepareWorkspace({ id: 'w-new', sessionIds: ['blank-session'] });
+  host.emitGlobalWithOrder(['w-new', 'p1', 'p2', 'u1', 'u2'], { stale: true });
+  await drain();
+  assert.deepEqual(host.ids(), ['p2', 'p1', 'w-new', 'u1', 'u2']);
+  host.dispose();
+});
+
+test('session/created reconciliation keeps the pinned block sorted by recent session activity', async () => {
+  const host = createEventHost({
+    pinned: ['p1', 'p2'],
+    workspaces: [
+      { id: 'p1', sessionIds: ['s1'] },
+      { id: 'p2', sessionIds: ['s2'] },
+      { id: 'u1', sessionIds: [] },
+    ],
+    summaries: [
+      { sessionId: 's1', updatedAt: 10 },
+      { sessionId: 's2', updatedAt: 50 },
+    ],
+  });
+  apply(host.ctx);
+  await drain();
+  assert.deepEqual(host.ids(), ['p2', 'p1', 'u1']);
+
+  host.calls.insertBefore.length = 0;
+  host.prepareWorkspace({ id: 'w-new', sessionIds: ['blank-session'] });
+  host.setOrderNow(['w-new', 'p1', 'p2', 'u1']);
+  host.emitSessionCreated({ id: 'blank-session' });
+  await drain();
+  assert.deepEqual(host.ids(), ['p2', 'p1', 'w-new', 'u1']);
+  host.dispose();
+});
+
+test('deleting workspaces keeps the remaining pinned block sorted by recent session activity', async () => {
+  const host = createEventHost({
+    pinned: ['p1', 'p2', 'p3'],
+    workspaces: [
+      { id: 'p1', sessionIds: ['s1'] },
+      { id: 'p2', sessionIds: ['s2'] },
+      { id: 'p3', sessionIds: ['s3'] },
+      { id: 'u1', sessionIds: [] },
+      { id: 'u2', sessionIds: [] },
+    ],
+    summaries: [
+      { sessionId: 's1', updatedAt: 100 },
+      { sessionId: 's2', updatedAt: 300 },
+      { sessionId: 's3', updatedAt: 200 },
+    ],
+  });
+  apply(host.ctx);
+  await drain();
+  assert.deepEqual(host.ids(), ['p2', 'p3', 'p1', 'u1', 'u2']);
+
+  host.emitGlobalWithOrder(['u2', 'p1', 'p3', 'u1', 'p2'], { stale: true });
+  await drain();
+  assert.deepEqual(host.ids(), ['p2', 'p3', 'p1', 'u2', 'u1']);
+
+  host.emitGlobalWithOrder(['u1', 'p3', 'p1'], { stale: true });
+  await drain();
+  assert.deepEqual(host.ids(), ['p3', 'p1', 'u1']);
+
+  host.emitGlobalWithOrder(['u1', 'p1'], { stale: true });
+  await drain();
+  assert.deepEqual(host.ids(), ['p1', 'u1']);
+  host.dispose();
+});
+
+test('a message in a pinned workspace moves it to the front of the pinned block without touching unpinned order', async () => {
+  const host = createEventHost({
+    pinned: ['p1', 'p2'],
+    workspaces: [
+      { id: 'p1', sessionIds: ['s1'] },
+      { id: 'p2', sessionIds: ['s2'] },
+      { id: 'u1', sessionIds: ['s3'] },
+      { id: 'u2', sessionIds: ['s4'] },
+    ],
+    summaries: [
+      { sessionId: 's1', updatedAt: 50 },
+      { sessionId: 's2', updatedAt: 10 },
+      { sessionId: 's3', updatedAt: 5 },
+      { sessionId: 's4', updatedAt: 1 },
+    ],
+  });
+  apply(host.ctx);
+  await drain();
+  assert.deepEqual(host.ids(), ['p1', 'p2', 'u1', 'u2']);
+
+  host.calls.insertBefore.length = 0;
+  host.emitUserMessage('s2');
+  await drain();
+  assert.deepEqual(host.ids(), ['p2', 'p1', 'u1', 'u2']);
+  assert.deepEqual(host.calls.insertBefore, [['p2', 'p1']]);
+
+  host.calls.insertBefore.length = 0;
+  host.emitUserMessage('s2');
+  await drain();
+  assert.deepEqual(host.ids(), ['p2', 'p1', 'u1', 'u2']);
+  assert.deepEqual(host.calls.insertBefore, [], 'a message in the first pinned workspace writes nothing');
+
+  host.emitGlobalWithOrder(['p1', 'u1', 'p2', 'u2'], { stale: true });
+  await drain();
+  assert.deepEqual(host.ids(), ['p2', 'p1', 'u1', 'u2'],
+    'reconciliation keeps the realtime activity order of the pinned block');
+
+  host.calls.insertBefore.length = 0;
+  host.emitUserMessage('s4');
+  await drain();
+  assert.deepEqual(host.ids(), ['p2', 'p1', 'u2', 'u1']);
+  assert.deepEqual(host.calls.insertBefore, [['u2', 'u1']]);
+  host.dispose();
 });

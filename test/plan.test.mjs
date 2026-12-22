@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  compareWorkspaceActivity,
   isHiddenSessionOrigin,
   isUserMessageEvent,
   latestActiveWorkspaceId,
+  latestActiveWorkspaceIdFromActivity,
+  latestActivityByWorkspace,
   normalizePinnedWorkspaceIds,
+  orderPinnedWorkspaceIds,
   ownerWorkspaceId,
   parseWorkspaceOrderChange,
   planWorkspaceOrderMoves,
@@ -132,6 +136,88 @@ test('normalizePinnedWorkspaceIds keeps registry-present ids in pin order withou
   assert.deepEqual(normalizePinnedWorkspaceIds(null, ['w1']), []);
 });
 
+test('latestActivityByWorkspace keeps the latest qualifying session activity per workspace', () => {
+  const activity = latestActivityByWorkspace(workspaces, [
+    { sessionId: 's1', updatedAt: 100 },
+    { sessionId: 's2', updatedAt: 300 },
+    { sessionId: 's3', updatedAt: 200 },
+    { sessionId: 's2', updatedAt: 400 },
+    { sessionId: 's1', updatedAt: 500, blank: true },
+    { sessionId: 's1', updatedAt: 600, origin: 'side' },
+    { sessionId: 's1', updatedAt: 700, origin: 'subagent' },
+    { sessionId: 's-archived', updatedAt: 900 },
+    { sessionId: 's-unowned', updatedAt: 900 },
+    { sessionId: 's1', updatedAt: 'not-a-number' },
+    null,
+  ], ['s-archived']);
+  assert.deepEqual([...activity.entries()], [['w1', 100], ['w2', 400]]);
+  assert.equal(activity.has('w3'), false);
+
+  const rewind = latestActivityByWorkspace(workspaces, [{ sessionId: 's2', updatedAt: 700, origin: 'rewind' }]);
+  assert.deepEqual([...rewind.entries()], [['w2', 700]]);
+  assert.equal(latestActivityByWorkspace(workspaces, null).size, 0);
+  assert.equal(latestActivityByWorkspace(null, [{ sessionId: 's1', updatedAt: 1 }]).size, 0);
+  assert.deepEqual([...latestActivityByWorkspace(
+    [null, 42, { id: 'no-sessions' }, { id: '', sessionIds: ['s1'] }, { id: 'w-ok', sessionIds: ['s2'] }],
+    [{ sessionId: 's2', updatedAt: 10 }],
+  ).entries()], [['w-ok', 10]]);
+});
+
+test('orderPinnedWorkspaceIds sorts by activity descending and keeps ties and unknown entries stable', () => {
+  const activity = new Map([['p1', 100], ['p2', 300], ['p3', 200]]);
+  assert.deepEqual(orderPinnedWorkspaceIds(['p1', 'p2', 'p3'], activity), ['p2', 'p3', 'p1']);
+  assert.deepEqual(orderPinnedWorkspaceIds(['p1', 'p2', 'p3'], { p1: 100, p2: 300, p3: 200 }), ['p2', 'p3', 'p1']);
+  assert.deepEqual(orderPinnedWorkspaceIds(['p1', 'p2'], { p1: 50, p2: 50 }), ['p1', 'p2'],
+    'ties keep the stored pin order');
+  assert.deepEqual(orderPinnedWorkspaceIds(['p1', 'p2'], { p1: 0 }), ['p1', 'p2'],
+    'finite zero counts as known and leads unknown entries');
+  assert.deepEqual(orderPinnedWorkspaceIds(['u1', 'p1', 'u2', 'p2'], { p1: 10, p2: 20 }),
+    ['p2', 'p1', 'u1', 'u2'], 'unknown entries follow active entries in stored pin order');
+  assert.deepEqual(orderPinnedWorkspaceIds(['p1', 'p2'], { p1: Number.NaN, p2: Number.POSITIVE_INFINITY }),
+    ['p1', 'p2'], 'non-finite activity is treated as unknown');
+  assert.deepEqual(orderPinnedWorkspaceIds('bad', activity), []);
+  assert.deepEqual(orderPinnedWorkspaceIds(['p1', 'p1', '', 42], activity), ['p1']);
+});
+
+test('orderPinnedWorkspaceIds ranks realtime markers above arbitrarily large summary times', () => {
+  const activity = new Map([
+    ['p1', Number.MAX_VALUE],
+    ['p2', { realtime: 1 }],
+    ['p3', { realtime: 2 }],
+    ['p4', 50],
+  ]);
+  assert.deepEqual(orderPinnedWorkspaceIds(['p1', 'p2', 'p3', 'p4'], activity),
+    ['p3', 'p2', 'p1', 'p4']);
+  assert.deepEqual(orderPinnedWorkspaceIds(['p1', 'p2'], { p1: { realtime: 'bad' }, p2: 5 }),
+    ['p2', 'p1'], 'malformed realtime markers are treated as unknown');
+});
+
+test('compareWorkspaceActivity orders realtime ahead of summary times and treats malformed values as unknown', () => {
+  assert.ok(compareWorkspaceActivity({ realtime: 1 }, Number.MAX_VALUE) > 0);
+  assert.ok(compareWorkspaceActivity(100, { realtime: 1 }) < 0);
+  assert.ok(compareWorkspaceActivity({ realtime: 2 }, { realtime: 1 }) > 0);
+  assert.equal(compareWorkspaceActivity(10, 10), 0);
+  assert.equal(compareWorkspaceActivity(undefined, 10), -1);
+  assert.equal(compareWorkspaceActivity({ realtime: Number.NaN }, { realtime: 1 }), -1);
+});
+
+test('latestActiveWorkspaceIdFromActivity prefers realtime activity and skips excluded workspaces', () => {
+  const list = [
+    { id: 'w1', sessionIds: ['s1'] },
+    { id: 'w2', sessionIds: [] },
+    { id: 'w3', sessionIds: [] },
+  ];
+  const activity = new Map([
+    ['w1', Number.MAX_VALUE],
+    ['w2', { realtime: 1 }],
+    ['w3', { realtime: 1 }],
+  ]);
+  assert.equal(latestActiveWorkspaceIdFromActivity(list, activity), 'w2');
+  assert.equal(latestActiveWorkspaceIdFromActivity(list, activity, ['w2']), 'w3');
+  assert.equal(latestActiveWorkspaceIdFromActivity(list, new Map(), ['w2']), undefined);
+  assert.equal(latestActiveWorkspaceIdFromActivity(null, activity), undefined);
+});
+
 test('planWorkspaceOrderMoves keeps pinned workspaces leading and moves activity to the unpinned front', () => {
   const list = [
     { id: 'u1' },
@@ -150,14 +236,48 @@ test('planWorkspaceOrderMoves keeps pinned workspaces leading and moves activity
   ]);
 });
 
-test('planWorkspaceOrderMoves leaves a pinned target inside the pinned block unchanged', () => {
+test('planWorkspaceOrderMoves sorts the pinned block by activity without reordering unpinned workspaces', () => {
+  const list = [
+    { id: 'u2' },
+    { id: 'p1' },
+    { id: 'u1' },
+    { id: 'p2' },
+  ];
+  assert.deepEqual(planWorkspaceOrderMoves(list, ['p1', 'p2'], undefined, { p1: 20, p2: 50 }), [
+    { id: 'p2', beforeId: 'u2' },
+    { id: 'p1', beforeId: 'u2' },
+  ]);
+  const unknownLast = [
+    { id: 'p1' },
+    { id: 'p3' },
+    { id: 'p2' },
+    { id: 'u1' },
+  ];
+  assert.deepEqual(planWorkspaceOrderMoves(unknownLast, ['p1', 'p2', 'p3'], undefined, { p1: 10, p3: 30 }), [
+    { id: 'p3', beforeId: 'p1' },
+  ]);
+  const alreadySorted = [
+    { id: 'p2' },
+    { id: 'p1' },
+    { id: 'u1' },
+  ];
+  assert.deepEqual(planWorkspaceOrderMoves(alreadySorted, ['p1', 'p2'], undefined, { p1: 10, p2: 20 }), []);
+});
+
+test('planWorkspaceOrderMoves moves a pinned target to the front of the pinned block', () => {
   const list = [
     { id: 'p1' },
     { id: 'p2' },
     { id: 'u1' },
     { id: 'u2' },
   ];
-  assert.deepEqual(planWorkspaceOrderMoves(list, ['p1', 'p2'], 'p2'), []);
+  assert.deepEqual(planWorkspaceOrderMoves(list, ['p1', 'p2'], 'p2'), [
+    { id: 'p2', beforeId: 'p1' },
+  ]);
+  assert.deepEqual(planWorkspaceOrderMoves(list, ['p1', 'p2'], 'p2', { p1: 10, p2: 20 }), [
+    { id: 'p2', beforeId: 'p1' },
+  ]);
+  assert.deepEqual(planWorkspaceOrderMoves(list, ['p1', 'p2'], 'p1'), []);
   assert.deepEqual(planWorkspaceOrderMoves(list, ['p1', 'p2'], 'u1'), []);
   assert.deepEqual(planWorkspaceOrderMoves(list, ['p1', 'p2'], 'u2'), [
     { id: 'u2', beforeId: 'u1' },

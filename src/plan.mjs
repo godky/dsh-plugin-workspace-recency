@@ -47,6 +47,63 @@ export function ownerWorkspaceId(workspaces, sessionId) {
 }
 
 /**
+ * Collect the latest qualifying session activity time per session id.
+ * Qualifying summaries are visible (not `subagent` / `side`), unarchived,
+ * non-blank, carry a non-empty session id and a finite numeric `updatedAt`;
+ * duplicate rows for one session keep the maximum.
+ *
+ * @param {unknown} summaries - session list rows.
+ * @param {readonly string[]} archivedSessionIds - registry-global archived session set.
+ * @returns {Map<string, number>} session id -> latest qualifying updatedAt.
+ */
+export function latestSessionActivity(summaries, archivedSessionIds) {
+  const latestBySession = new Map();
+  if (!Array.isArray(summaries)) return latestBySession;
+  const archived = new Set(Array.isArray(archivedSessionIds) ? archivedSessionIds : []);
+  for (const summary of summaries) {
+    if (summary === null || typeof summary !== 'object') continue;
+    if (summary.blank === true || isHiddenSessionOrigin(summary.origin)) continue;
+    const sessionId = summary.sessionId;
+    if (typeof sessionId !== 'string' || sessionId === '' || archived.has(sessionId)) continue;
+    const updatedAt = summary.updatedAt;
+    if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) continue;
+    const previous = latestBySession.get(sessionId);
+    if (previous === undefined || updatedAt > previous) latestBySession.set(sessionId, updatedAt);
+  }
+  return latestBySession;
+}
+
+/**
+ * Compute the latest qualifying session activity time for every workspace.
+ * Each workspace uses the maximum `updatedAt` across its qualifying sessions;
+ * workspaces without qualifying activity are omitted from the result.
+ *
+ * @param {readonly {id: string, sessionIds?: readonly string[]}[]} workspaces - current registry order.
+ * @param {readonly {sessionId?: string, updatedAt?: number, blank?: boolean, origin?: string}[]} summaries - session list rows.
+ * @param {readonly string[]} [archivedSessionIds] - registry-global archived session set.
+ * @returns {Map<string, number>} workspace id -> latest qualifying session updatedAt.
+ */
+export function latestActivityByWorkspace(workspaces, summaries, archivedSessionIds = []) {
+  const activity = new Map();
+  if (!Array.isArray(workspaces) || workspaces.length === 0 || !Array.isArray(summaries)) return activity;
+  const latestBySession = latestSessionActivity(summaries, archivedSessionIds);
+  if (latestBySession.size === 0) return activity;
+  for (const workspace of workspaces) {
+    if (workspace === null || typeof workspace !== 'object' || typeof workspace.id !== 'string' || workspace.id === ''
+      || !Array.isArray(workspace.sessionIds)) continue;
+    let workspaceAt = -Infinity;
+    for (const sessionId of workspace.sessionIds) {
+      const updatedAt = latestBySession.get(sessionId);
+      if (updatedAt !== undefined && updatedAt > workspaceAt) workspaceAt = updatedAt;
+    }
+    if (workspaceAt === -Infinity) continue;
+    const previous = activity.get(workspace.id);
+    if (previous === undefined || workspaceAt > previous) activity.set(workspace.id, workspaceAt);
+  }
+  return activity;
+}
+
+/**
  * Pick the workspace with the most recent non-blank, non-archived, visible
  * session activity. Hidden `subagent` and `side` sessions are excluded like
  * the Host sidebar excludes them. Ties keep the earlier workspace in the
@@ -65,19 +122,8 @@ export function latestActiveWorkspaceId(
   excludedWorkspaceIds = [],
 ) {
   if (!Array.isArray(workspaces) || workspaces.length === 0 || !Array.isArray(summaries)) return undefined;
-  const archived = new Set(Array.isArray(archivedSessionIds) ? archivedSessionIds : []);
   const excluded = new Set(Array.isArray(excludedWorkspaceIds) ? excludedWorkspaceIds : []);
-  const latestBySession = new Map();
-  for (const summary of summaries) {
-    if (summary === null || typeof summary !== 'object') continue;
-    if (summary.blank === true || isHiddenSessionOrigin(summary.origin)) continue;
-    const sessionId = summary.sessionId;
-    if (typeof sessionId !== 'string' || sessionId === '' || archived.has(sessionId)) continue;
-    const updatedAt = summary.updatedAt;
-    if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) continue;
-    const previous = latestBySession.get(sessionId);
-    if (previous === undefined || updatedAt > previous) latestBySession.set(sessionId, updatedAt);
-  }
+  const latestBySession = latestSessionActivity(summaries, archivedSessionIds);
   let bestId;
   let bestAt = -Infinity;
   for (const workspace of workspaces) {
@@ -95,6 +141,125 @@ export function latestActiveWorkspaceId(
     }
   }
   return bestAt === -Infinity ? undefined : bestId;
+}
+
+/**
+ * Normalize an activity value into a comparable rank. Finite numbers are
+ * startup-summary timestamps; `{ realtime: <finite number> }` markers carry
+ * live user-message order and rank above every summary timestamp.
+ *
+ * @param {unknown} value - raw activity value.
+ * @returns {{realtime: boolean, rank: number} | undefined} normalized rank, or undefined when unknown.
+ */
+function normalizeActivityValue(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return { realtime: false, rank: value };
+  }
+  if (value !== null && typeof value === 'object'
+    && typeof value.realtime === 'number' && Number.isFinite(value.realtime)) {
+    return { realtime: true, rank: value.realtime };
+  }
+  return undefined;
+}
+
+function compareNormalizedActivity(left, right) {
+  if (left === undefined) return right === undefined ? 0 : -1;
+  if (right === undefined) return 1;
+  if (left.realtime !== right.realtime) return left.realtime ? 1 : -1;
+  if (left.rank > right.rank) return 1;
+  if (left.rank < right.rank) return -1;
+  return 0;
+}
+
+/**
+ * Compare two raw activity values (finite summary timestamps or
+ * `{ realtime: <finite number> }` live-message markers). Returns a positive
+ * number when `left` is newer, negative when older, and zero when both are
+ * equal or both unknown. Any realtime marker is newer than any summary
+ * timestamp; higher ranks win within the same kind.
+ *
+ * @param {unknown} left - first activity value.
+ * @param {unknown} right - second activity value.
+ * @returns {number} comparator result (positive when left is more recent).
+ */
+export function compareWorkspaceActivity(left, right) {
+  return compareNormalizedActivity(normalizeActivityValue(left), normalizeActivityValue(right));
+}
+
+function readActivity(activityByWorkspace, workspaceId) {
+  const value = activityByWorkspace instanceof Map
+    ? activityByWorkspace.get(workspaceId)
+    : activityByWorkspace !== null && typeof activityByWorkspace === 'object'
+      ? activityByWorkspace[workspaceId]
+      : undefined;
+  return normalizeActivityValue(value);
+}
+
+/**
+ * Order pinned workspace ids by latest qualifying session activity
+ * (descending, newest first). Activity values are finite summary timestamps
+ * or `{ realtime: <finite number> }` live-message markers; any realtime
+ * marker ranks above every summary timestamp. Entries without finite
+ * activity information follow all active entries; ties and unknown entries
+ * keep their input order, which is the stored pin order (most recently
+ * pinned first).
+ *
+ * @param {readonly string[]} pinnedIds - normalized pinned ids in stored pin order.
+ * @param {ReadonlyMap<string, number | {realtime: number}> | Record<string, number | {realtime: number}> | undefined} [activityByWorkspace] - latest activity per workspace id.
+ * @returns {string[]} pinned ids in display order.
+ */
+export function orderPinnedWorkspaceIds(pinnedIds, activityByWorkspace) {
+  if (!Array.isArray(pinnedIds)) return [];
+  const entries = [];
+  const seen = new Set();
+  for (const id of pinnedIds) {
+    if (typeof id !== 'string' || id === '' || seen.has(id)) continue;
+    seen.add(id);
+    entries.push({
+      id,
+      index: entries.length,
+      activity: readActivity(activityByWorkspace, id),
+    });
+  }
+  entries.sort((left, right) => {
+    const comparison = compareNormalizedActivity(left.activity, right.activity);
+    if (comparison !== 0) return -comparison;
+    return left.index - right.index;
+  });
+  return entries.map((entry) => entry.id);
+}
+
+/**
+ * Pick the workspace with the most recent activity from a maintained
+ * activity map. Workspaces without activity and excluded workspace ids are
+ * skipped; ties keep the earlier workspace in the current registry order.
+ *
+ * @param {readonly {id: string, sessionIds?: readonly string[]}[]} workspaces - current registry order.
+ * @param {ReadonlyMap<string, number | {realtime: number}> | Record<string, number | {realtime: number}> | undefined} activityByWorkspace - latest activity per workspace id.
+ * @param {readonly string[]} [excludedWorkspaceIds] - workspace ids skipped by this selection (pinned workspaces).
+ * @returns {string | undefined} workspace id to move ahead, or undefined when none has activity.
+ */
+export function latestActiveWorkspaceIdFromActivity(
+  workspaces,
+  activityByWorkspace,
+  excludedWorkspaceIds = [],
+) {
+  if (!Array.isArray(workspaces) || workspaces.length === 0) return undefined;
+  const excluded = new Set(Array.isArray(excludedWorkspaceIds) ? excludedWorkspaceIds : []);
+  let bestId;
+  let best;
+  for (const workspace of workspaces) {
+    if (workspace === null || typeof workspace !== 'object' || typeof workspace.id !== 'string' || workspace.id === ''
+      || !Array.isArray(workspace.sessionIds)) continue;
+    if (excluded.has(workspace.id)) continue;
+    const activity = readActivity(activityByWorkspace, workspace.id);
+    if (activity === undefined) continue;
+    if (compareNormalizedActivity(activity, best) > 0) {
+      best = activity;
+      bestId = workspace.id;
+    }
+  }
+  return bestId;
 }
 
 /**
@@ -123,17 +288,20 @@ export function normalizePinnedWorkspaceIds(workspaces, pinnedIds) {
 
 /**
  * Plan the minimal DOM-insertBefore-like moves that turn the current registry
- * order into the desired order: pinned workspaces form the leading block in
- * pin order, then the unpinned workspaces in their existing order with the
+ * order into the desired order: pinned workspaces form the leading block
+ * sorted by latest qualifying session activity (ties/unknowns keep stored pin
+ * order), then the unpinned workspaces in their existing order with the
  * optional activity target moved to the front of the unpinned block. A pinned
- * target never moves within the pinned block.
+ * target moves to the front of the pinned block because it is the newest
+ * activity.
  *
  * @param {readonly {id: string}[]} workspaces - current registry order.
- * @param {readonly string[]} pinnedIds - pin order, most recently pinned first.
+ * @param {readonly string[]} pinnedIds - pinned ids in stored pin order, most recently pinned first.
  * @param {string | undefined} [targetId] - workspace of the most recent user activity.
+ * @param {ReadonlyMap<string, number | {realtime: number}> | Record<string, number | {realtime: number}> | undefined} [activityByWorkspace] - latest activity per workspace id (summary timestamps or realtime markers).
  * @returns {{id: string, beforeId: string | undefined}[]} ordered writes to apply.
  */
-export function planWorkspaceOrderMoves(workspaces, pinnedIds, targetId) {
+export function planWorkspaceOrderMoves(workspaces, pinnedIds, targetId, activityByWorkspace) {
   if (!Array.isArray(workspaces)) return [];
   const ids = [];
   for (const workspace of workspaces) {
@@ -143,7 +311,15 @@ export function planWorkspaceOrderMoves(workspaces, pinnedIds, targetId) {
   }
   if (ids.length < 2) return [];
   const pinned = normalizePinnedWorkspaceIds(workspaces, pinnedIds);
-  const pinnedSet = new Set(pinned);
+  const orderedPinned = orderPinnedWorkspaceIds(pinned, activityByWorkspace);
+  if (typeof targetId === 'string' && targetId !== '') {
+    const at = orderedPinned.indexOf(targetId);
+    if (at > 0) {
+      orderedPinned.splice(at, 1);
+      orderedPinned.unshift(targetId);
+    }
+  }
+  const pinnedSet = new Set(orderedPinned);
   const unpinned = ids.filter((id) => !pinnedSet.has(id));
   if (typeof targetId === 'string' && targetId !== '' && !pinnedSet.has(targetId)) {
     const at = unpinned.indexOf(targetId);
@@ -152,7 +328,7 @@ export function planWorkspaceOrderMoves(workspaces, pinnedIds, targetId) {
       unpinned.unshift(targetId);
     }
   }
-  const desired = [...pinned, ...unpinned];
+  const desired = [...orderedPinned, ...unpinned];
   const actual = [...ids];
   const moves = [];
   for (let index = 0; index < desired.length; index += 1) {
