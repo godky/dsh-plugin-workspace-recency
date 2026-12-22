@@ -316,6 +316,35 @@ function checkPackedPaths(pkg, packedPaths) {
   }
 }
 
+function parseNpmPackDryRunReport(stdout) {
+  const text = String(stdout).trim();
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (firstError) {
+    const start = text.search(/[[{]/u);
+    const end = Math.max(text.lastIndexOf(']'), text.lastIndexOf('}'));
+    if (start < 0 || end <= start) throw firstError;
+    parsed = JSON.parse(text.slice(start, end + 1));
+  }
+  let entries;
+  if (Array.isArray(parsed)) {
+    entries = parsed;
+  } else if (parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.files)) {
+    entries = [parsed];
+  } else if (parsed !== null && typeof parsed === 'object') {
+    entries = Object.values(parsed).filter(
+      (entry) => entry !== null && typeof entry === 'object' && Array.isArray(entry.files),
+    );
+  } else {
+    entries = [];
+  }
+  assert.equal(entries.length, 1,
+    'npm pack --dry-run --json must report exactly one package with a files array (npm 11 array or npm 12 keyed object)');
+  assert.ok(Array.isArray(entries[0]?.files), 'npm pack report must contain a files array');
+  return entries[0];
+}
+
 function readNpmPackDryRun() {
   const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   const result = spawnSync(npmCommand, ['pack', '--dry-run', '--json', '--ignore-scripts'], {
@@ -328,15 +357,11 @@ function readNpmPackDryRun() {
   assert.equal(result.error, undefined, `npm pack failed to start: ${result.error?.message ?? 'unknown error'}`);
   assert.equal(result.status, 0,
     `npm pack --dry-run --json exited with status ${result.status}: ${result.stderr}`);
-  let parsed;
   try {
-    parsed = JSON.parse(result.stdout);
+    return parseNpmPackDryRunReport(result.stdout);
   } catch (error) {
-    assert.fail(`npm pack --dry-run --json did not return JSON: ${error.message}\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
+    assert.fail(`npm pack --dry-run --json returned an unusable report: ${error.message}\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
   }
-  assert.ok(Array.isArray(parsed) && parsed.length === 1 && Array.isArray(parsed[0]?.files),
-    'npm pack --dry-run --json must report exactly one package with a files array');
-  return parsed[0];
 }
 
 function checkPinRouteSync(text) {
@@ -604,6 +629,17 @@ test('npm pack --dry-run --json ships exactly the declared files and exports', (
   assert.equal(report.name, manifest.name);
   assert.equal(report.version, manifest.version);
   checkPackedPaths(manifest, report.files.map((file) => file.path));
+});
+
+test('npm pack JSON parser accepts npm 11 array and npm 12 keyed object reports', () => {
+  const entry = { name: manifest.name, version: manifest.version, files: [{ path: 'package.json' }] };
+  assert.deepEqual(parseNpmPackDryRunReport(JSON.stringify([entry])), entry);
+  assert.deepEqual(parseNpmPackDryRunReport(JSON.stringify({ [manifest.name]: entry })), entry);
+  assert.deepEqual(parseNpmPackDryRunReport(`notice before\n${JSON.stringify({ [manifest.name]: entry })}\n`), entry);
+  assert.throws(() => parseNpmPackDryRunReport('[]'), /exactly one package/u);
+  assert.throws(() => parseNpmPackDryRunReport(JSON.stringify([entry, entry])), /exactly one package/u);
+  assert.throws(() => parseNpmPackDryRunReport(JSON.stringify({ [manifest.name]: { files: 'nope' } })),
+    /exactly one package/u);
 });
 
 test('client bundle route string stays in sync with Host PIN_ROUTE_PATH', () => {

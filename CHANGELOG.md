@@ -2,6 +2,8 @@
 
 ## 0.2.4 - 2026-12-22
 
+- 打包自检兼容 npm 12 的 `npm pack --dry-run --json` 以包名为键的对象输出（同时保留 npm 10/11 数组格式），修复 Release 工作流升级 `npm@latest` 后该测试失败；新增解析器两种格式与异常输入测试。
+
 - 修复 `applyPlannedOrder` 单步重读回退语义：维护最近一次已校验快照与基于成功移动推进的本地预期顺序，每步优先读取 `workspaceRegistry.list()` 最新结果，读取抛错或返回非数组/畸形列表时回退到已校验快照或本地顺序继续完成剩余移动（仅无可用回退时返回失败，不静默 `ok:true`、不误触发启动取消）；pin/unpin 保存后重读持续失败时仍返回 pinned/unpinned 并完成全部置顶归一化，告警仅为预期 `PIN_FAILED`；补充保存后 `list()` 持续失败且需多次移动、apply 首步读取畸形/失败回退已校验快照的回归测试并修正原有测试缺口。
 - 发布工作流解耦 npm 发布与 GitHub Release：publish job 在 verify 成功后始终运行，`npm publish` 仅在 `needs.verify.outputs.should_publish == 'true'` 时执行；GitHub Release 步骤通过 `gh release view "$TAG_NAME"` 判断缺失后执行 `gh release create "$TAG_NAME" --verify-tag --generate-notes`（已存在则跳过并成功），使 npm 已发布但 Release 失败重跑时可补建；顶层权限最小化为 `contents: read`，仅在 publish job 声明 `contents: write` 与 `id-token: write`；加强工作流守卫与变异测试。
 - `docs/DETAIL.md` 长度守卫改为对 CRLF→LF 规范化后的内容判断（≤1500 字符），并精简英文详情页使 LF 与 CRLF 检出均稳定通过；新增 CRLF 长度检查测试。
