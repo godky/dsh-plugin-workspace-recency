@@ -86,6 +86,226 @@ function loadBundle(sandbox = {}) {
   return { exports: exportsObject, required, react, scheduler };
 }
 
+function createFakeDocument() {
+  let document;
+  class FakeElement {
+    constructor(tagName) {
+      this.tagName = tagName;
+      this.ownerDocument = document;
+      this.parentNode = null;
+      this.childNodes = [];
+      this._attributes = new Map();
+      this._text = '';
+      this.namespaceURI = null;
+    }
+
+    get children() {
+      return this.childNodes.filter((child) => child instanceof FakeElement);
+    }
+
+    get nextSibling() {
+      if (this.parentNode === null) return null;
+      const siblings = this.parentNode.childNodes;
+      const index = siblings.indexOf(this);
+      return index >= 0 && index + 1 < siblings.length ? siblings[index + 1] : null;
+    }
+
+    get nextElementSibling() {
+      if (this.parentNode === null) return null;
+      const siblings = this.parentNode.children;
+      const index = siblings.indexOf(this);
+      return index >= 0 && index + 1 < siblings.length ? siblings[index + 1] : null;
+    }
+
+    get isConnected() {
+      let node = this;
+      while (node !== null) {
+        if (node === document.documentElement) return true;
+        node = node.parentNode;
+      }
+      return false;
+    }
+
+    get textContent() {
+      if (this.childNodes.length > 0) return this.childNodes.map((child) => child.textContent).join('');
+      return this._text;
+    }
+
+    set textContent(value) {
+      this._text = String(value);
+      for (const child of this.childNodes) child.parentNode = null;
+      this.childNodes = [];
+    }
+
+    setAttribute(name, value) {
+      this._attributes.set(name, String(value));
+      if (name === 'data-row-key' && this.isConnected) this.ownerDocument._notifyMutation();
+    }
+
+    getAttribute(name) {
+      return this._attributes.has(name) ? this._attributes.get(name) : null;
+    }
+
+    appendChild(child) {
+      if (child.parentNode !== null) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.push(child);
+      if (this.isConnected) this.ownerDocument._notifyMutation();
+      return child;
+    }
+
+    insertBefore(child, reference) {
+      if (reference === null || reference === undefined) return this.appendChild(child);
+      const index = this.childNodes.indexOf(reference);
+      if (index < 0) throw new Error('reference is not a child');
+      if (child.parentNode !== null) child.parentNode.removeChild(child);
+      const nextIndex = this.childNodes.indexOf(reference);
+      child.parentNode = this;
+      this.childNodes.splice(nextIndex, 0, child);
+      if (this.isConnected) this.ownerDocument._notifyMutation();
+      return child;
+    }
+
+    removeChild(child) {
+      const index = this.childNodes.indexOf(child);
+      if (index < 0) throw new Error('not a child');
+      this.childNodes.splice(index, 1);
+      child.parentNode = null;
+      if (this.isConnected) this.ownerDocument._notifyMutation();
+      return child;
+    }
+
+    querySelectorAll(selector) {
+      const results = [];
+      const visit = (node) => {
+        for (const child of node.childNodes) {
+          if (matchesFakeSelector(child, selector)) results.push(child);
+          visit(child);
+        }
+      };
+      visit(this);
+      return results;
+    }
+
+    querySelector(selector) {
+      const matches = this.querySelectorAll(selector);
+      return matches.length > 0 ? matches[0] : null;
+    }
+  }
+
+  const matchesFakeSelector = (element, selector) => {
+    const text = selector.trim();
+    if (text === 'button') return element.tagName.toLowerCase() === 'button';
+    const attribute = /^\[([A-Za-z0-9_-]+)(?:="([^"]*)")?\]$/u.exec(text);
+    if (attribute !== null) {
+      const value = element.getAttribute(attribute[1]);
+      if (value === null) return false;
+      return attribute[2] === undefined || value === attribute[2];
+    }
+    return false;
+  };
+
+  class FakeMutationObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.connected = false;
+      this.scheduled = false;
+      this.ownerDocument = null;
+    }
+
+    observe(target, options) {
+      if (target === null || typeof target !== 'object') throw new TypeError('invalid observe target');
+      this.connected = true;
+      this.target = target;
+      this.options = options;
+      this.ownerDocument = target.ownerDocument ?? target;
+      this.ownerDocument._observers.add(this);
+    }
+
+    disconnect() {
+      this.connected = false;
+      if (this.ownerDocument !== null) this.ownerDocument._observers.delete(this);
+    }
+
+    _schedule() {
+      if (!this.connected || this.scheduled) return;
+      this.scheduled = true;
+      Promise.resolve().then(() => {
+        this.scheduled = false;
+        if (this.connected) this.callback([], this);
+      });
+    }
+  }
+
+  const observers = new Set();
+  document = {
+    baseURI: 'http://dsh.local/app/',
+    _observers: observers,
+    createElement(tagName) { return new FakeElement(tagName); },
+    createElementNS(namespaceURI, tagName) {
+      const element = new FakeElement(tagName);
+      element.namespaceURI = namespaceURI;
+      return element;
+    },
+    querySelectorAll(selector) { return document.documentElement.querySelectorAll(selector); },
+    querySelector(selector) { return document.documentElement.querySelector(selector); },
+    _notifyMutation() {
+      for (const observer of [...observers]) observer._schedule();
+    },
+    observerCount() {
+      return [...observers].filter((observer) => observer.connected).length;
+    },
+  };
+  const html = new FakeElement('html');
+  const body = new FakeElement('body');
+  html.parentNode = null;
+  html.childNodes.push(body);
+  body.parentNode = html;
+  document.documentElement = html;
+  document.body = body;
+  // The root element must report itself connected without a document pointer.
+  Object.defineProperty(html, 'isConnected', { get: () => true });
+  return { document, MutationObserver: FakeMutationObserver };
+}
+
+function createFakeSidebar() {
+  const { document, MutationObserver } = createFakeDocument();
+  const list = document.createElement('div');
+  document.body.appendChild(list);
+  const rows = new Map();
+  function addRow(rowKey, label, options = {}) {
+    const row = document.createElement('div');
+    if (rowKey !== undefined) row.setAttribute('data-row-key', rowKey);
+    if (options.missingTitle === true) {
+      row.appendChild(document.createElement('span'));
+      list.appendChild(row);
+      return row;
+    }
+    const folder = document.createElement('span');
+    folder.appendChild(document.createElement('svg'));
+    const chevron = document.createElement('span');
+    const projectText = document.createElement('span');
+    const title = document.createElement('span');
+    title.textContent = label ?? '';
+    projectText.appendChild(title);
+    const actions = document.createElement('span');
+    const menuButton = document.createElement('button');
+    menuButton.setAttribute('type', 'button');
+    actions.appendChild(menuButton);
+    row.appendChild(folder);
+    row.appendChild(chevron);
+    row.appendChild(projectText);
+    row.appendChild(actions);
+    list.appendChild(row);
+    if (rowKey !== undefined && !rows.has(rowKey)) rows.set(rowKey, []);
+    if (rowKey !== undefined) rows.get(rowKey).push(row);
+    return row;
+  }
+  const badgesIn = (row) => row.querySelectorAll('[data-workspace-recency-pin-badge]');
+  const pngBadgeCount = (container = list) => container.querySelectorAll('[data-workspace-recency-pin-badge]').length;
+  return { document, MutationObserver, list, rows, addRow, badgesIn, pngBadgeCount };
+}
+
 function createClientContext() {
   const state = {
     language: 'en',
@@ -234,6 +454,7 @@ test('client bundle registers the package factory, inline SVG pin icons and the 
   assert.ok(client.state.effectLabels.includes('workspace-recency: locale'));
   assert.ok(client.state.effectLabels.includes('workspace-recency: pin menu'));
   assert.ok(client.state.effectLabels.includes('workspace-recency: pin requests'));
+  assert.ok(client.state.effectLabels.includes('workspace-recency: pin badges'));
 
   assert.deepEqual(client.state.slotInjections, ['contextMenu.icon']);
   const iconEntries = client.state.slotRegistrations.map((entry) => ({
@@ -680,3 +901,248 @@ test('the page transport fetch hook is preferred over global fetch when present'
   session.dispose();
   client.dispose();
 });
+
+test('pinned workspace rows get a non-interactive inline SVG pin badge from cached state', async () => {
+  const sidebar = createFakeSidebar();
+  const rowW1 = sidebar.addRow('workspace:w1', 'One');
+  const rowW2 = sidebar.addRow('workspace:w2', 'Two');
+  const ungrouped = sidebar.addRow('workspace:', 'Two');
+  const sessionRow = sidebar.addRow('session:w2', 'Two');
+  const untitledRow = sidebar.addRow('workspace:w2', 'Two', { missingTitle: true });
+  const noKeyRow = sidebar.addRow(undefined, 'Two');
+  const pending = deferred();
+  let pinned = ['w2'];
+  const requests = [];
+  const { exports } = loadBundle({
+    document: sidebar.document,
+    MutationObserver: sidebar.MutationObserver,
+    fetch: async (url, init) => {
+      requests.push({ url, init });
+      if (init.method === 'GET') return pending.promise;
+      return response(200, { ok: true, pinnedWorkspaceIds: pinned });
+    },
+  });
+  const client = createClientContext();
+  exports.apply(client.ctx);
+  await settle();
+  assert.equal(sidebar.pngBadgeCount(), 0, 'badges wait for the cached pin state to load');
+  assert.equal(requests.length, 1);
+
+  pending.resolve(response(200, { ok: true, pinnedWorkspaceIds: pinned }));
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW1).length, 0, 'non-pinned rows must not be marked');
+  assert.equal(sidebar.badgesIn(ungrouped).length, 0, 'the ungrouped row has no workspace id');
+  assert.equal(sidebar.badgesIn(sessionRow).length, 0, 'session rows are not workspace rows');
+  assert.equal(sidebar.badgesIn(untitledRow).length, 0, 'rows without a title structure are skipped');
+  assert.equal(sidebar.badgesIn(noKeyRow).length, 0, 'rows without data-row-key are skipped');
+  assert.equal(sidebar.badgesIn(rowW2).length, 1);
+  assert.equal(sidebar.pngBadgeCount(), 1, 'only the real row for the pinned id is marked');
+
+  const badge = sidebar.badgesIn(rowW2)[0];
+  assert.equal(badge.getAttribute('aria-hidden'), 'true');
+  assert.equal(badge.getAttribute('data-icon'), 'workspace-recency-pin-badge');
+  const style = badge.getAttribute('style');
+  assert.match(style, /pointer-events:\s*none/u);
+  assert.match(style, /flex-shrink:\s*0/u);
+  const svg = badge.children[0];
+  assert.equal(svg.tagName.toLowerCase(), 'svg');
+  assert.equal(svg.getAttribute('viewBox'), '0 0 16 16');
+  assert.equal(svg.children.length, 2);
+  assert.equal(svg.children[0].getAttribute('d'), 'M9.96976 1.70572L13.1554 3.93629L10.9019 8.12317L11.5158 11.605L10.7192 12.7427L2.52767 7.00693L3.3243 5.86922L6.80612 5.25528L9.96976 1.70572Z');
+  const actionsIndex = rowW2.children.findIndex((child) => child.querySelector('button') !== null);
+  assert.equal(rowW2.children.indexOf(badge), actionsIndex - 1, 'badge sits after the title and before row actions');
+
+  // Repeated observer callbacks and unrelated row mutations must not duplicate the badge.
+  sidebar.document._notifyMutation();
+  sidebar.document._notifyMutation();
+  rowW2.appendChild(sidebar.document.createElement('span'));
+  rowW2.appendChild(sidebar.document.createElement('span'));
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW2).length, 1, 'the same row keeps exactly one badge');
+  assert.equal(sidebar.badgesIn(rowW2)[0], badge, 'existing badge is reused on re-sync');
+
+  client.dispose();
+});
+
+test('pin/unpin actions and background refreshes update row badges for multiple pinned workspaces', async () => {
+  const sidebar = createFakeSidebar();
+  const rowW1 = sidebar.addRow('workspace:w1', 'One');
+  const rowW2 = sidebar.addRow('workspace:w2', 'Two');
+  const rowW3 = sidebar.addRow('workspace:w3', 'Three');
+  let pinned = ['w1'];
+  const { exports } = loadBundle({
+    document: sidebar.document,
+    MutationObserver: sidebar.MutationObserver,
+    fetch: async (_url, init) => {
+      if (init.method === 'GET') return response(200, { ok: true, pinnedWorkspaceIds: pinned });
+      const body = JSON.parse(init.body);
+      pinned = body.pinned
+        ? [body.workspaceId, ...pinned.filter((id) => id !== body.workspaceId)]
+        : pinned.filter((id) => id !== body.workspaceId);
+      return response(200, { ok: true, status: body.pinned ? 'pinned' : 'unpinned', pinnedWorkspaceIds: pinned });
+    },
+  });
+  const client = createClientContext();
+  exports.apply(client.ctx);
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW1).length, 1);
+  assert.equal(sidebar.badgesIn(rowW2).length, 0);
+  assert.equal(sidebar.badgesIn(rowW3).length, 0);
+
+  const contribution = client.state.menuContribution;
+  const signal = new AbortController().signal;
+  const pinW2 = openMenuSession(contribution, { workspaceId: 'w2', displayTitle: 'Two' }, signal);
+  assert.equal(pinW2.actions[0].id, 'pinWorkspace');
+  await pinW2.actions[0].run();
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW1).length, 1);
+  assert.equal(sidebar.badgesIn(rowW2).length, 1, 'pinning inserts a badge on the newly pinned row');
+  assert.equal(sidebar.badgesIn(rowW3).length, 0);
+
+  // Multiple pinned rows and jittery mutations keep one badge per row.
+  sidebar.document._notifyMutation();
+  rowW1.appendChild(sidebar.document.createElement('span'));
+  rowW2.appendChild(sidebar.document.createElement('span'));
+  sidebar.document._notifyMutation();
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW1).length, 1);
+  assert.equal(sidebar.badgesIn(rowW2).length, 1);
+
+  const unpinW1 = openMenuSession(contribution, { workspaceId: 'w1', displayTitle: 'One' }, signal);
+  assert.equal(unpinW1.actions[0].id, 'unpinWorkspace');
+  await unpinW1.actions[0].run();
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW1).length, 0, 'unpinning removes the badge');
+  assert.equal(sidebar.badgesIn(rowW2).length, 1);
+  assert.equal(sidebar.badgesIn(rowW3).length, 0);
+
+  // A later background GET refresh publishes new cache state and updates badges.
+  pinned = ['w3'];
+  const refresh = openMenuSession(contribution, { workspaceId: 'w3', displayTitle: 'Three' }, signal);
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW2).length, 0, 'background refresh removes stale badges');
+  assert.equal(sidebar.badgesIn(rowW3).length, 1, 'background refresh adds new badges');
+  assert.equal(sidebar.badgesIn(rowW1).length, 0);
+  assert.equal(sidebar.pngBadgeCount(), 1);
+
+  pinW2.dispose();
+  unpinW1.dispose();
+  refresh.dispose();
+  client.dispose();
+});
+
+test('rows added, re-keyed or removed after startup are reconciled by the DOM observer', async () => {
+  const sidebar = createFakeSidebar();
+  const rowW1 = sidebar.addRow('workspace:w1', 'One');
+  let pinned = ['w2'];
+  const { exports } = loadBundle({
+    document: sidebar.document,
+    MutationObserver: sidebar.MutationObserver,
+    fetch: async () => response(200, { ok: true, pinnedWorkspaceIds: pinned }),
+  });
+  const client = createClientContext();
+  exports.apply(client.ctx);
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW1).length, 0);
+
+  const rowW2 = sidebar.addRow('workspace:w2', 'Two');
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW2).length, 1, 'a newly rendered pinned row receives a badge');
+
+  rowW2.setAttribute('data-row-key', 'workspace:w1');
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW2).length, 0, 'a re-keyed non-pinned row loses its badge');
+  assert.equal(sidebar.badgesIn(rowW1).length, 0);
+
+  rowW2.setAttribute('data-row-key', 'workspace:w2');
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW2).length, 1, 'a re-keyed pinned row receives a badge again');
+
+  sidebar.list.removeChild(rowW2);
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW1).length, 0);
+  assert.equal(sidebar.badgesIn(rowW2).length, 0, 'removed rows are cleaned up');
+  const replacement = sidebar.addRow('workspace:w2', 'Two');
+  await settle();
+  assert.equal(sidebar.badgesIn(replacement).length, 1, 'a newly rendered pinned row receives a badge');
+  assert.equal(sidebar.badgesIn(rowW1).length, 0);
+  client.dispose();
+});
+
+test('dispose disconnects the observer, removes every badge and stops further DOM changes', async () => {
+  const sidebar = createFakeSidebar();
+  const rowW1 = sidebar.addRow('workspace:w1', 'One');
+  const rowW2 = sidebar.addRow('workspace:w2', 'Two');
+  const { exports } = loadBundle({
+    document: sidebar.document,
+    MutationObserver: sidebar.MutationObserver,
+    fetch: async () => response(200, { ok: true, pinnedWorkspaceIds: ['w1', 'w2'] }),
+  });
+  const client = createClientContext();
+  exports.apply(client.ctx);
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW1).length, 1);
+  assert.equal(sidebar.badgesIn(rowW2).length, 1);
+  assert.equal(sidebar.document.observerCount(), 1);
+
+  client.dispose();
+  assert.equal(sidebar.pngBadgeCount(), 0, 'dispose removes injected nodes');
+  assert.equal(sidebar.document.observerCount(), 0, 'dispose disconnects the MutationObserver');
+  assert.equal(rowW1.children.filter((child) => child.getAttribute('data-workspace-recency-pin-badge') !== null).length, 0);
+  assert.equal(rowW2.children.filter((child) => child.getAttribute('data-workspace-recency-pin-badge') !== null).length, 0);
+
+  const childCountBefore = sidebar.list.children.length;
+  const newNode = sidebar.addRow('workspace:w1', 'Again');
+  sidebar.document._notifyMutation();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sidebar.pngBadgeCount(), 0, 'disposed enhancer performs no DOM mutations');
+  assert.equal(sidebar.list.children.length, childCountBefore + 1);
+  assert.equal(sidebar.badgesIn(newNode).length, 0);
+});
+
+test('missing DOM or MutationObserver support degrades silently without breaking menu or pin state', async () => {
+  const noDocument = loadBundle({
+    document: undefined,
+    fetch: async (url) => {
+      assert.equal(url, 'api/workspace-recency.pins');
+      return response(200, { ok: true, pinnedWorkspaceIds: [] });
+    },
+  });
+  const noDocumentClient = createClientContext();
+  assert.doesNotThrow(() => noDocument.exports.apply(noDocumentClient.ctx));
+  await settle();
+  assert.ok(noDocumentClient.state.effectLabels.includes('workspace-recency: pin badges'));
+  assert.ok(noDocumentClient.state.menuContribution !== null);
+  noDocumentClient.dispose();
+
+  const sidebar = createFakeSidebar();
+  const rowW1 = sidebar.addRow('workspace:w1', 'One');
+  const noObserver = loadBundle({
+    document: sidebar.document,
+    MutationObserver: undefined,
+    fetch: async () => response(200, { ok: true, pinnedWorkspaceIds: ['w1'] }),
+  });
+  const noObserverClient = createClientContext();
+  assert.doesNotThrow(() => noObserver.exports.apply(noObserverClient.ctx));
+  await settle();
+  assert.equal(sidebar.badgesIn(rowW1).length, 0);
+  assert.equal(sidebar.document.observerCount(), 0);
+  const session = openMenuSession(noObserverClient.state.menuContribution,
+    { workspaceId: 'w1', displayTitle: 'One' }, new AbortController().signal);
+  assert.equal(session.actions[0].id, 'unpinWorkspace');
+  session.dispose();
+  noObserverClient.dispose();
+
+  const throwing = loadBundle({
+    document: sidebar.document,
+    MutationObserver: function ThrowingObserver() { throw new Error('observer unavailable'); },
+    fetch: async () => response(200, { ok: true, pinnedWorkspaceIds: ['w1'] }),
+  });
+  const throwingClient = createClientContext();
+  assert.doesNotThrow(() => throwing.exports.apply(throwingClient.ctx));
+  await settle();
+  assert.equal(sidebar.pngBadgeCount(), 0);
+  assert.ok(throwingClient.state.menuContribution !== null);
+  throwingClient.dispose();
+});
+

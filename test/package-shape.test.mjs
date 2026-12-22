@@ -91,6 +91,7 @@ function checkDetailPage(locale, language) {
   assert.match(content, /## (?:主要功能|Features)/u);
   assert.match(content, /## (?:使用方式|Usage)/u);
   assert.match(content, /置顶|\bpin(?:ned)?\b/iu, `${language} detail page must document workspace pinning`);
+  assert.match(content, /图钉标识|pin marker/iu, `${language} detail page must document the pinned-row marker`);
 }
 
 function checkReadme(text, language) {
@@ -103,6 +104,9 @@ function checkReadme(text, language) {
       'zh README must not promise restoring the original order on disable');
     assert.match(text, /添加插件/u, 'zh README must document installing through the DSH plugin page');
     assert.match(text, /设置 → 插件/u, 'zh README must document enabling and disabling the plugin');
+    assert.match(text, /图钉标识/u, 'zh README must document the pinned-row pin marker');
+    assert.match(text, /DOM 增强/u, 'zh README must describe the pin marker as a DOM enhancement');
+    assert.match(text, /结构变化时自动降级/u, 'zh README must document marker degradation on sidebar DOM changes');
   } else {
     assert.match(text, /^Status: Ready$/mu, 'en README must declare Status: Ready');
     assert.match(text, /verified[^\n]*real\s+DSH\s+host|real\s+DSH\s+host[^\n]*verified/iu,
@@ -114,6 +118,9 @@ function checkReadme(text, language) {
       'en README must not promise restoring the original order on disable');
     assert.match(text, /Add Plugin/iu, 'en README must document installing through the DSH plugin page');
     assert.match(text, /Settings → Plugins/u, 'en README must document enabling and disabling the plugin');
+    assert.match(text, /pin marker/iu, 'en README must document the pinned-row pin marker');
+    assert.match(text, /DOM enhancement/iu, 'en README must describe the pin marker as a DOM enhancement');
+    assert.match(text, /silently (?:degrades|hides)/iu, 'en README must document marker degradation on sidebar DOM changes');
   }
   assert.match(text, /node --test/u, `${language} README must document how to run tests`);
   assert.match(text, /dsh plugin --profile \S+ add dsh-plugin-workspace-recency/u,

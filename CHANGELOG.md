@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- 客户端为已置顶工作区在侧边栏工作区行上新增图钉标识：按官方工作区行 `data-row-key="workspace:<workspaceId>"` 与缓存的 `pinnedWorkspaceIds` 做 DOM 增强（`MutationObserver` 监听行变化，跳过 ungrouped 与无法可靠映射或无标题结构的行），使用内联 SVG、`pointer-events: none` 且同一行不重复插入；置顶/取消置顶与后台刷新后同步增删，DOM/`MutationObserver` 不可用或结构变化时静默降级，插件停用时断开观察并清理全部注入节点；补充离线 DOM 测试与中英文文档说明。
+
 ## 0.2.1 - 2026-12-22
 
 - 修复新增/创建工作区（宿主前插）后新工作区的 blank 会话出现在置顶工作区上方的问题：监听宿主 `domain/changed` 的工作区全局 `workspaceIds` 变化与 `session/created` 兜底；存在置顶工作区且顺序变化时经串行队列调度 reconcile，任务内先让出到 macrotask（官方 Registry 在 `domain/changed` 之后才发布 `state`，`insertBefore` 也在状态发布后才 resolve）再读取 `workspaceRegistry.list()`，只归一化置顶区块（`target` 为 `undefined`），使新工作区立即排到置顶区之后；自身 `insertBefore` 触发的回环最多产生一次空检查，置顶工作区不在已知顺序中时抑制 `session/created` 空读取。

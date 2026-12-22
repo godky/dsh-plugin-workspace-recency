@@ -34,7 +34,7 @@ With pinned workspaces, the pinned block always leads:
 ## Features
 
 - **Move to top on message**: send a user message in a session and its workspace moves to the front of the unpinned workspaces.
-- **Pin workspaces from the sidebar**: right-click a workspace row (or open its `…` menu) and choose **Pin workspace** / **Unpin workspace**, using the same pin icon and menu styling as session pinning. Pinned workspaces form the leading block in most-recently-pinned order; activity never reorders them. Unpinning moves the workspace into the unpinned ordering while any remaining pinned block stays at the top.
+- **Pin workspaces from the sidebar**: right-click a workspace row (or open its `…` menu) and choose **Pin workspace** / **Unpin workspace**, using the same pin icon and menu styling as session pinning. Pinned workspaces form the leading block in most-recently-pinned order; activity never reorders them. Unpinning moves the workspace into the unpinned ordering while any remaining pinned block stays at the top. Pinned workspaces also show an inline pin marker on their sidebar row; it is a best-effort DOM enhancement that silently hides itself if the DSH sidebar DOM structure changes.
 - **Tidy up on launch**: on every DSH launch, the pinned block is restored to the top and the most recently active unpinned workspace is placed first in the unpinned section.
 - **Stable under rapid messages**: reorders run serially in arrival order, so rapid consecutive messages settle on the last active workspace.
 - **Order only, no data changes**: workspace titles, session ownership, archive state and the official session pin state are untouched, and sessions inside a workspace keep their order. Pin state is stored by this plugin in its own profile file.
@@ -89,6 +89,7 @@ The plugin is enabled by default after installation and needs no configuration.
 | Rapid consecutive messages | Reorders run serially; the last active unpinned workspace ends up first in the unpinned section |
 | Pin a workspace | Prepends it to the pinned list and moves it to the very top; saved to disk before the order write |
 | Unpin a workspace | Removes it from the pinned list; the workspace joins the unpinned ordering and any remaining pinned block stays at the top |
+| Pinned workspace marker | Pinned workspace rows show an inline-SVG pin marker next to the title, driven by cached `pinnedWorkspaceIds` without intercepting row clicks, drags, context menus or the new-session button; it updates on pin/unpin and background refreshes, is removed from non-pinned rows, and silently degrades (no marker) if the DSH sidebar DOM structure changes |
 | Start DSH | Restores the pinned block, asynchronously reads session summaries (10s abortable timeout) and moves the most recently active unpinned workspace forward once; only a qualifying visible, non-hidden, unarchived user message that belongs to a workspace cancels the startup sync — hidden, archived and unowned messages are ignored and do not affect it |
 | Hidden `subagent` / `side` sessions | Ignored |
 | Archived sessions | Ignored |
@@ -109,7 +110,7 @@ The plugin is enabled by default after installation and needs no configuration.
 - Requires the `workspaceRegistry` and `sessionController` services and the `session/event` listener from the DSH host
 - Listens to the host's `domain/changed` event for workspace order changes; `session/created` is an additional fallback that only covers the session-creation path (for example a new workspace plus its blank session). On hosts without `domain/changed`, manual drags, workspace deletions and other order changes are corrected only by a later reorder or startup sync; event-triggered reconcile tasks yield one macrotask before reading so the registry state is published (startup sync and direct user-message tasks are not delayed)
 - Optional host services: `profileContext` (where pins are stored) and `connection` (pin HTTP route for the sidebar menu); without them the core auto-ordering still works
-- The sidebar menu uses the official workspace context-menu target and the shared `react` platform module; the pin icons are inline SVG components
+- The sidebar menu uses the official workspace context-menu target and the shared `react` platform module; the pin icons are inline SVGs. Pinned workspace rows get a pin marker through a DOM enhancement keyed by the official workspace row `data-row-key` mapping and the cached pin state; if the DSH sidebar DOM structure changes, the marker silently degrades without showing
 
 ## Data & privacy
 
@@ -173,7 +174,7 @@ npm test
 - `src/pins.mjs` — atomic JSON pin store for the active profile directory.
 - `src/routes.mjs` — owner-only `/api/workspace-recency.pins` Fetch route handler.
 - `src/errors.mjs` — plugin error class, fixed error codes and failure-log sanitization.
-- `lib/client.js` — hand-written DSH Web client bundle: workspace context-menu pin action with cached state and background refresh, inline SVG pin icons and localization; no build step.
+- `lib/client.js` — hand-written DSH Web client bundle: workspace context-menu pin action with cached state and background refresh, inline SVG pin icons, sidebar pin-marker DOM enhancement and localization; no build step.
 - `locale/zh.json` / `locale/en.json` — plugin title, description and detail-page routing.
 - `docs/DETAIL.zh.md` / `docs/DETAIL.md` — user-facing plugin detail pages.
 - `cordis.patch.yml` — generic DSH bundle patch layer.
@@ -186,7 +187,7 @@ Status: Ready
 
 - Passed: in-package offline tests (`node --test`) and repository static checks (package shape and syntax).
 - Verified on a real DSH host: the earlier automatic workspace-reordering behavior (plugin loading, startup sync, sidebar reordering and disable cleanup).
-- Pending real-host verification: the new pin feature — sidebar context-menu UI, workspace order event reconciliation (`domain/changed` / `session/created`), the pin route and profile-directory pin persistence in a live host — is currently covered by offline controller, route and client-bundle tests only.
+- Pending real-host verification: the new pin feature — sidebar context-menu UI, the pinned-row pin marker, workspace order event reconciliation (`domain/changed` / `session/created`), the pin route and profile-directory pin persistence in a live host — is currently covered by offline controller, route and client-bundle tests only.
 
 ## Contributing
 
