@@ -166,3 +166,99 @@ export function planWorkspaceOrderMoves(workspaces, pinnedIds, targetId) {
   }
   return moves;
 }
+
+/**
+ * Extract the durable workspace-domain global state from a `domain/changed`
+ * event. Only a `put` of the global singleton of the `workspace` domain
+ * carries it; workspace record tables, other domains, deletions and malformed
+ * payloads return undefined.
+ *
+ * @param {unknown} change - `domain/changed` event payload.
+ * @returns {Record<string, unknown> | undefined} global state view.
+ */
+export function workspaceGlobalState(change) {
+  if (change === null || typeof change !== 'object' || Array.isArray(change)) return undefined;
+  if (change.domain !== 'workspace' || change.table !== '' || change.key !== '') return undefined;
+  if (change.operation !== 'put') return undefined;
+  const value = change.value;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  return value;
+}
+
+/**
+ * Parse the normalized workspace order from a workspace-domain global change.
+ * Malformed payloads return undefined; duplicate ids are tolerated by keeping
+ * the first occurrence in order.
+ *
+ * @param {unknown} change - `domain/changed` event payload.
+ * @returns {string[] | undefined} normalized ordered workspace ids.
+ */
+export function parseWorkspaceOrderChange(change) {
+  const value = workspaceGlobalState(change);
+  if (value === undefined || !Array.isArray(value.workspaceIds)) return undefined;
+  const seen = new Set();
+  const ids = [];
+  for (const id of value.workspaceIds) {
+    if (typeof id !== 'string' || id === '') return undefined;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * Extract the ordered workspace ids from a registry list snapshot.
+ *
+ * @param {unknown} workspaces - current workspace registry list snapshot.
+ * @returns {string[] | undefined} ordered ids, or undefined for malformed lists.
+ */
+export function workspaceOrderIdsFromList(workspaces) {
+  if (!Array.isArray(workspaces)) return undefined;
+  const ids = [];
+  const seen = new Set();
+  for (const workspace of workspaces) {
+    if (workspace === null || typeof workspace !== 'object' || typeof workspace.id !== 'string' || workspace.id === '') {
+      return undefined;
+    }
+    if (seen.has(workspace.id)) return undefined;
+    seen.add(workspace.id);
+    ids.push(workspace.id);
+  }
+  return ids;
+}
+
+/**
+ * Whether two workspace-order snapshots contain the same ids in the same order.
+ *
+ * @param {readonly string[] | undefined} left - first order.
+ * @param {readonly string[] | undefined} right - second order.
+ * @returns {boolean} true only for two valid equal orders.
+ */
+export function sameWorkspaceOrder(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right)) return false;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a workspace-domain global change should schedule pinned-block
+ * normalization: pinned ids must exist, the event must carry a valid order,
+ * at least one pinned workspace must be present, and the order must differ
+ * from the last known order.
+ *
+ * @param {unknown} change - `domain/changed` event payload.
+ * @param {readonly string[] | undefined} knownOrder - last applied or observed order.
+ * @param {readonly string[]} pinnedIds - configured pinned workspace ids.
+ * @returns {boolean} true when reconciliation should be scheduled.
+ */
+export function shouldNormalizeWorkspaceOrder(change, knownOrder, pinnedIds) {
+  if (!Array.isArray(pinnedIds) || !pinnedIds.some((id) => typeof id === 'string' && id !== '')) return false;
+  const order = parseWorkspaceOrderChange(change);
+  if (order === undefined || order.length < 2) return false;
+  if (!order.some((id) => pinnedIds.includes(id))) return false;
+  return !sameWorkspaceOrder(order, knownOrder);
+}

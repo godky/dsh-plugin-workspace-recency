@@ -130,7 +130,7 @@ test('pin and unpin move workspaces to the pinned block and persist newest-first
 
   const unpinned = await controller.unpinWorkspace('w2');
   assert.equal(unpinned.status, 'unpinned');
-  assert.deepEqual(host.ids(), ['w2', 'w3', 'w1']);
+  assert.deepEqual(host.ids(), ['w3', 'w2', 'w1'], 'remaining pinned workspaces stay at the top');
   assert.deepEqual(pinStore.state.ids, ['w3']);
   assert.deepEqual(controller.getPinnedWorkspaceIds(), ['w3']);
 
@@ -372,21 +372,20 @@ test('invalid user messages leave startup normalization running', async () => {
   await settle();
 
   controller.onSessionEvent({ id: 's-archived' }, userMessage('s-archived').event);
-  controller.onSessionEvent({ id: 'unowned' }, userMessage('unowned').event);
   controller.onSessionEvent({ id: 's2', header: { origin: 'side' } }, userMessage('s2').event);
   controller.onSessionEvent({ id: 's1' }, { type: 'assistant/message', data: { source: { kind: 'user' } } });
   controller.onSessionEvent({ id: 's1' }, { type: 'user/message', data: { source: { kind: 'system' } } });
   await settle();
   assert.equal(startupSignal.aborted, false, 'invalid messages must not cancel startup');
   assert.deepEqual(host.ids(), ['w3', 'w1', 'w2']);
-  assert.equal(host.listCalls(), 2,
-    'invalid messages must not enqueue tasks: only the startup read and the unowned ownership check read the list');
+  assert.equal(host.listCalls(), 1,
+    'archived, hidden and non-user messages must not enqueue tasks or read the list');
 
   resolveList({ items: [] });
   await started;
   assert.deepEqual(host.ids(), ['w2', 'w3', 'w1']);
   assert.deepEqual(host.calls, [['w2', 'w3']]);
-  assert.equal(host.listCalls(), 3, 'only the single startup normalization task may read the list once more');
+  assert.equal(host.listCalls(), 2, 'only the single startup normalization task may read the list once more');
 });
 
 test('a valid owned user message cancels the startup read and restores the pinned block through its own task', async () => {

@@ -34,7 +34,7 @@ With pinned workspaces, the pinned block always leads:
 ## Features
 
 - **Move to top on message**: send a user message in a session and its workspace moves to the front of the unpinned workspaces.
-- **Pin workspaces from the sidebar**: right-click a workspace row (or open its `…` menu) and choose **Pin workspace** / **Unpin workspace**, using the same pin icon and menu styling as session pinning. Pinned workspaces form the leading block in most-recently-pinned order; activity never reorders them, and unpinning leaves the workspace where it is.
+- **Pin workspaces from the sidebar**: right-click a workspace row (or open its `…` menu) and choose **Pin workspace** / **Unpin workspace**, using the same pin icon and menu styling as session pinning. Pinned workspaces form the leading block in most-recently-pinned order; activity never reorders them. Unpinning moves the workspace into the unpinned ordering while any remaining pinned block stays at the top.
 - **Tidy up on launch**: on every DSH launch, the pinned block is restored to the top and the most recently active unpinned workspace is placed first in the unpinned section.
 - **Stable under rapid messages**: reorders run serially in arrival order, so rapid consecutive messages settle on the last active workspace.
 - **Order only, no data changes**: workspace titles, session ownership, archive state and the official session pin state are untouched, and sessions inside a workspace keep their order. Pin state is stored by this plugin in its own profile file.
@@ -78,7 +78,7 @@ The plugin is enabled by default after installation and needs no configuration.
 1. Confirm the plugin is enabled under **Settings → Plugins**.
 2. **Pin a workspace**: right-click a workspace row in the sidebar (or open its `…` menu) and choose **Pin workspace**. The workspace moves to the top of the pinned block and shows the filled pin icon in the menu; choose **Unpin workspace** to release it.
 3. Create or continue a session in an unpinned workspace and send a message; that workspace moves to the top of the unpinned section, right after the pinned block.
-4. To keep a manually dragged workspace order, disable the plugin under **Settings → Plugins**. The plugin keeps the current order, stops adjusting automatically, and keeps the saved pin list for when it is enabled again.
+4. **Manual drags**: while enabled, dragging keeps the pinned block automatically at the top and preserves the relative order you set inside the unpinned section. To take full manual control including the pinned block, disable the plugin under **Settings → Plugins**; the plugin keeps the current order, stops adjusting automatically, and keeps the saved pin list for when it is enabled again.
 
 ## Behavior rules
 
@@ -88,17 +88,18 @@ The plugin is enabled by default after installation and needs no configuration.
 | Send a user message in a pinned workspace | No order change; the pinned block keeps its pin order |
 | Rapid consecutive messages | Reorders run serially; the last active unpinned workspace ends up first in the unpinned section |
 | Pin a workspace | Prepends it to the pinned list and moves it to the very top; saved to disk before the order write |
-| Unpin a workspace | Removes it from the pinned list; the workspace stays where it is and is ordered by activity again |
-| Start DSH | Restores the pinned block, asynchronously reads session summaries (10s abortable timeout) and moves the most recently active unpinned workspace forward once; a user message arriving meanwhile cancels the startup sync |
+| Unpin a workspace | Removes it from the pinned list; the workspace joins the unpinned ordering and any remaining pinned block stays at the top |
+| Start DSH | Restores the pinned block, asynchronously reads session summaries (10s abortable timeout) and moves the most recently active unpinned workspace forward once; only a qualifying visible, non-hidden, unarchived user message that belongs to a workspace cancels the startup sync — hidden, archived and unowned messages are ignored and do not affect it |
 | Hidden `subagent` / `side` sessions | Ignored |
 | Archived sessions | Ignored |
 | Sessions not owned by any workspace | Ignored |
 | Workspace already first in its section | No write |
 | `blank` sessions (startup sync only) | Not counted |
 | `rewind` sessions (startup sync only) | Counted like ordinary sessions |
-| Manual drag | Rewrites the host's persisted order directly; the next qualifying user message, re-enable or DSH restart restores the pinned block and moves the active workspace forward again |
-| Workspace deleted while pinned | Its stale id is ignored and pruned on the next pin write |
-| Disable / uninstall | Removes the event listener and client menu contribution, aborts startup sync and discards pending tasks; keeps the current workspace order, pin file and does not roll back to an older order |
+| New / created workspace | The host prepends new workspaces; the plugin immediately restores the pinned block to the top and places the new workspace first in the unpinned section (after the pinned block) |
+| Manual drag | The host's order change immediately restores the pinned block to the top; the dragged relative order inside the unpinned section is preserved |
+| Workspace deleted | The host order change is reconciled immediately so the remaining pinned block stays on top; stale pin ids are ignored and pruned on the next pin write |
+| Disable / uninstall | Removes the event listeners (`session/event`, `domain/changed`, `session/created`) and client menu contribution, aborts startup sync and discards queued tasks; keeps the current workspace order, pin file and does not roll back to an older order |
 
 ## Compatibility
 
@@ -106,6 +107,7 @@ The plugin is enabled by default after installation and needs no configuration.
 - Host + Web client plugin: the browser half is the prebuilt lazy-CJS bundle `lib/client.js`; no build step is required after install
 - Zero third-party runtime dependencies
 - Requires the `workspaceRegistry` and `sessionController` services and the `session/event` listener from the DSH host
+- Listens to the host's `domain/changed` event for workspace order changes; `session/created` is an additional fallback that only covers the session-creation path (for example a new workspace plus its blank session). On hosts without `domain/changed`, manual drags, workspace deletions and other order changes are corrected only by a later reorder or startup sync; event-triggered reconcile tasks yield one macrotask before reading so the registry state is published (startup sync and direct user-message tasks are not delayed)
 - Optional host services: `profileContext` (where pins are stored) and `connection` (pin HTTP route for the sidebar menu); without them the core auto-ordering still works
 - The sidebar menu uses the official workspace context-menu target and the shared `react` platform module; the pin icons are inline SVG components
 
@@ -126,6 +128,7 @@ The plugin is enabled by default after installation and needs no configuration.
 - Make sure your DSH version satisfies `>= 0.3.0-rc.2`.
 - Make sure the plugin is enabled under **Settings → Plugins** and that you restarted DSH.
 - Make sure the trigger is a message sent by you; system messages, hidden `subagent` / `side` sessions and archived sessions do not trigger a reorder.
+- If new workspaces stay above your pinned block, make sure the host emits `domain/changed` events; without `domain/changed`, `session/created` only covers the session-creation path, while manual drags, workspace deletions and other changes wait for the next reorder or startup sync. Also check that your pin file is not empty, is not malformed, and does not contain only stale workspace ids.
 
 **The Pin workspace item is missing from the workspace menu**
 
@@ -150,7 +153,7 @@ Disabling only stops automatic adjustment and keeps the current workspace order.
 
 **I dragged a workspace manually and it moved back**
 
-That is expected: the next qualifying user message, re-enabling the plugin or restarting DSH restores the pinned block and moves the most recently active unpinned workspace forward again. Disable the plugin if you want full manual control.
+The pinned block is restored immediately after the host reports the order change, while the relative order you dragged within the unpinned section is preserved. Disable the plugin if you want full manual control of the pinned block too.
 
 ## Development & testing
 
@@ -183,7 +186,7 @@ Status: Ready
 
 - Passed: in-package offline tests (`node --test`) and repository static checks (package shape and syntax).
 - Verified on a real DSH host: the earlier automatic workspace-reordering behavior (plugin loading, startup sync, sidebar reordering and disable cleanup).
-- Pending real-host verification: the new pin feature — sidebar context-menu UI, the pin route and profile-directory pin persistence in a live host — is currently covered by offline controller, route and client-bundle tests only.
+- Pending real-host verification: the new pin feature — sidebar context-menu UI, workspace order event reconciliation (`domain/changed` / `session/created`), the pin route and profile-directory pin persistence in a live host — is currently covered by offline controller, route and client-bundle tests only.
 
 ## Contributing
 

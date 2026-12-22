@@ -1,8 +1,9 @@
 /**
  * Runtime owner for recent-session workspace ordering and workspace pins
  * (P2/P6): keeps the startup summary read off the serial write queue,
- * serializes every durable write, persists workspace pins, and reports
- * sanitized failures without throwing out of event delivery.
+ * serializes every durable write, persists workspace pins, reconciles the
+ * pinned block after external workspace changes, and reports sanitized
+ * failures without throwing out of event delivery.
  */
 import { ERROR_CODES, describeFailure } from './errors.mjs';
 import {
@@ -11,7 +12,10 @@ import {
   latestActiveWorkspaceId,
   normalizePinnedWorkspaceIds,
   ownerWorkspaceId,
+  parseWorkspaceOrderChange,
   planWorkspaceOrderMoves,
+  shouldNormalizeWorkspaceOrder,
+  workspaceOrderIdsFromList,
 } from './plan.mjs';
 
 /** Error name thrown by the registry when the workspace or anchor vanished before the write. */
@@ -29,6 +33,11 @@ function abortError(message) {
   const error = new Error(message);
   error.name = 'AbortError';
   return error;
+}
+
+/** Yield one macrotask so the registry publishes its state after domain/changed. */
+function yieldToMacrotask() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 /**
@@ -87,8 +96,9 @@ function workspaceView(workspace) {
 
 /**
  * Create the runtime controller. `start()` asynchronously reads history
- * summaries without entering the write queue; `onSessionEvent` handles user
- * messages; `dispose()` stops both. Pin operations share the same serial write
+ * summaries without entering the write queue; `onSessionEvent`,
+ * `onDomainChanged` and `onSessionCreated` handle live host notifications;
+ * `dispose()` stops all of them. Pin operations share the same serial write
  * queue and persist through `pinStore`.
  *
  * @param {{
@@ -111,6 +121,11 @@ export function createRecencyController({
   let cancelStartupRead = null;
   let pinnedIds = [];
   let tail = Promise.resolve();
+  let knownOrder = null;
+  let reconcileScheduled = false;
+  let reconcileQueued = false;
+  let reconcileRecheck = false;
+  let wantPinnedNormalize = false;
 
   const report = (code, error) => {
     const failure = describeFailure(error, code);
@@ -129,6 +144,14 @@ export function createRecencyController({
     report(ERROR_CODES.PIN_FAILED, error);
   }
 
+  const hasPinnedIds = () => pinnedIds.some((id) => typeof id === 'string' && id !== '');
+
+  const hasPinnedIdInKnownOrder = () => {
+    if (!hasPinnedIds()) return false;
+    if (!Array.isArray(knownOrder)) return true;
+    return knownOrder.some((id) => pinnedIds.includes(id));
+  };
+
   const savePinned = async (ids, signal) => {
     if (signal?.aborted === true) throw abortError('pin write aborted');
     if (typeof pinStore?.save !== 'function') return;
@@ -145,6 +168,12 @@ export function createRecencyController({
   };
 
   const isArchived = (sessionId) => readArchivedSessionIds().includes(sessionId);
+
+  const rememberKnownOrder = (workspaces) => {
+    const ids = workspaceOrderIdsFromList(workspaces);
+    if (ids !== undefined) knownOrder = ids;
+    return ids;
+  };
 
   // Serial write queue: each task reads fresh registry order, so rapid messages
   // settle on the last workspace that actually received activity.
@@ -163,20 +192,33 @@ export function createRecencyController({
   };
 
   const applyPlannedOrder = async (workspaces, targetId) => {
+    const initialIds = rememberKnownOrder(workspaces);
     const moves = planWorkspaceOrderMoves(workspaces, pinnedIds, targetId);
-    if (moves.length === 0) return false;
+    if (moves.length === 0) return { ok: true, changed: false };
+    let expected = initialIds !== undefined ? [...initialIds] : undefined;
+    let changed = false;
     for (const move of moves) {
-      if (disposed) return false;
+      if (disposed) return { ok: false, changed };
       try {
         await workspaceRegistry.insertBefore(move.id, move.beforeId);
+        changed = true;
       } catch (error) {
         // The registry rejects ids missing from the durable order; that is a
         // concurrent delete between list() and insertBefore(), not a failure to retry.
-        if (error?.name === ORDER_INVALID_NAME) return false;
+        if (error?.name === ORDER_INVALID_NAME) return { ok: false, changed };
         throw error;
       }
+      if (expected !== undefined) {
+        const from = expected.indexOf(move.id);
+        if (from >= 0) {
+          expected.splice(from, 1);
+          const at = move.beforeId === undefined ? expected.length : expected.indexOf(move.beforeId);
+          if (at >= 0) expected.splice(at, 0, move.id);
+        }
+      }
     }
-    return true;
+    if (expected !== undefined) knownOrder = expected;
+    return { ok: true, changed };
   };
 
   const cancelStartup = () => {
@@ -186,6 +228,94 @@ export function createRecencyController({
     if (cancel !== null) cancel();
   };
 
+  const normalizePinnedBlock = async (workspaces) => {
+    try {
+      await applyPlannedOrder(workspaces, undefined);
+    } catch (error) {
+      report(ERROR_CODES.REORDER_FAILED, error);
+    }
+  };
+
+  const requestReconcile = () => {
+    if (disposed) return;
+    if (reconcileQueued) {
+      reconcileRecheck = true;
+      return;
+    }
+    if (reconcileScheduled) return;
+    reconcileScheduled = true;
+    // Coalesce same-turn domain bursts before scheduling on the serial queue;
+    // the queued task still yields a macrotask before reading.
+    Promise.resolve().then(() => {
+      reconcileScheduled = false;
+      if (disposed) return;
+      enqueueReconcile();
+    });
+  };
+
+  const enqueueReconcile = () => {
+    if (disposed) return;
+    reconcileQueued = true;
+    reconcileRecheck = false;
+    schedule(async () => {
+      try {
+        if (disposed) return;
+        const normalizePins = wantPinnedNormalize;
+        wantPinnedNormalize = false;
+        if (!normalizePins || !hasPinnedIds()) return;
+        // Let the registry publish its state after the domain/changed emission.
+        await yieldToMacrotask();
+        if (disposed) return;
+        let workspaces;
+        try {
+          workspaces = workspaceRegistry.list();
+        } catch (error) {
+          report(ERROR_CODES.REORDER_FAILED, error);
+          return;
+        }
+        if (!Array.isArray(workspaces)) return;
+        rememberKnownOrder(workspaces);
+        if (workspaces.length === 0) return;
+        try {
+          await applyPlannedOrder(workspaces, undefined);
+        } catch (error) {
+          report(ERROR_CODES.REORDER_FAILED, error);
+        }
+      } finally {
+        reconcileQueued = false;
+        if (!disposed && reconcileRecheck) {
+          reconcileRecheck = false;
+          requestReconcile();
+        }
+      }
+    });
+  };
+
+  const onDomainChanged = (change) => {
+    if (disposed) return;
+    try {
+      const order = parseWorkspaceOrderChange(change);
+      if (order !== undefined) {
+        const previousKnown = knownOrder;
+        const needsNormalize = hasPinnedIds()
+          && shouldNormalizeWorkspaceOrder(change, previousKnown, pinnedIds);
+        knownOrder = order;
+        if (needsNormalize) {
+          wantPinnedNormalize = true;
+          requestReconcile();
+        }
+      }
+    } catch {
+      // A hostile or malformed change event must never escape into domain emission.
+    }
+  };
+
+  const onSessionCreated = () => {
+    if (disposed || !hasPinnedIdInKnownOrder()) return;
+    wantPinnedNormalize = true;
+    requestReconcile();
+  };
+
   const onSessionEvent = (session, event) => {
     if (disposed || !isUserMessageEvent(event)) return;
     const sessionId = session?.id;
@@ -193,8 +323,11 @@ export function createRecencyController({
     if (isHiddenSessionOrigin(session?.header?.origin)) return;
     if (isArchived(sessionId)) return;
     // Only a confirmed visible, unarchived, workspace-owned user message may
-    // abandon the in-flight startup read. An invalid message must leave startup
-    // running so pinned-block restoration still happens.
+    // abandon the in-flight startup read. Ownership is probed synchronously so
+    // invalid and unowned messages are ignored without queueing work; the
+    // actual cancellation is deferred until the queued task revalidates and is
+    // about to apply the reorder, so a message that can no longer be applied
+    // leaves startup normalization running.
     let owned = false;
     let listFailed = false;
     try {
@@ -203,15 +336,17 @@ export function createRecencyController({
       listFailed = true;
     }
     if (!owned && !listFailed) return;
-    if (owned) cancelStartup();
     schedule(async () => {
-      if (disposed) return;
-      // Archived state can change between event delivery and task execution.
+      if (disposed || isHiddenSessionOrigin(session?.header?.origin)) return;
+      // Archived state or ownership can change between event delivery and task execution.
       if (isArchived(sessionId)) return;
       const workspaces = workspaceRegistry.list();
+      if (!Array.isArray(workspaces)) return;
+      const order = rememberKnownOrder(workspaces);
       const owner = ownerWorkspaceId(workspaces, sessionId);
       if (owner === undefined) return;
-      await applyPlannedOrder(workspaces, owner);
+      const result = await applyPlannedOrder(workspaces, owner);
+      if (!disposed && result.ok && order !== undefined) cancelStartup();
     });
   };
 
@@ -224,7 +359,11 @@ export function createRecencyController({
       report(ERROR_CODES.REORDER_FAILED, error);
       return;
     }
-    if (!Array.isArray(initial) || initial.length < 2) return;
+    if (!Array.isArray(initial) || initial.length < 2) {
+      rememberKnownOrder(initial);
+      return;
+    }
+    rememberKnownOrder(initial);
 
     const timeoutMs = Number.isFinite(startupTimeoutMs) && startupTimeoutMs > 0
       ? startupTimeoutMs
@@ -277,17 +416,17 @@ export function createRecencyController({
     // Enqueue exactly one startup task for both the pinned-block restoration
     // and the optional activity target. A failed, timed-out or malformed
     // summary read still normalizes the pinned block with target undefined.
-    // If a valid user message arrived meanwhile, startupCancelled discards
-    // this stale task; the message task restores the same order.
     await schedule(async () => {
       if (disposed || startupCancelled) return;
       const workspaces = workspaceRegistry.list();
-      if (!Array.isArray(workspaces) || workspaces.length < 2) return;
+      if (!Array.isArray(workspaces)) return;
+      rememberKnownOrder(workspaces);
+      if (workspaces.length < 2) return;
       const archived = readArchivedSessionIds();
-      const target = summaries === null
+      const summaryTarget = summaries === null
         ? undefined
         : latestActiveWorkspaceId(workspaces, summaries, archived, pinnedIds);
-      await applyPlannedOrder(workspaces, target);
+      await applyPlannedOrder(workspaces, summaryTarget);
     });
   };
 
@@ -299,11 +438,13 @@ export function createRecencyController({
       if (signal?.aborted === true) return { status: 'cancelled' };
       const workspaces = workspaceRegistry.list();
       if (!Array.isArray(workspaces)) return { status: 'unavailable' };
+      rememberKnownOrder(workspaces);
       const workspace = workspaces.find((candidate) => candidate?.id === workspaceId);
       const normalized = normalizePinnedWorkspaceIds(workspaces, pinnedIds);
       if (workspace === undefined) return { status: 'missing' };
       if (normalized.includes(workspaceId)) {
         pinnedIds = normalized;
+        await normalizePinnedBlock(workspaces);
         return { status: 'already-pinned', workspace: workspaceView(workspace) };
       }
       if (signal?.aborted === true) return { status: 'cancelled' };
@@ -317,12 +458,21 @@ export function createRecencyController({
       // savePinned resolved: the pin document is committed. From this point the
       // in-memory pin set and workspace order follow unconditionally.
       pinnedIds = nextPinned;
+      let latest = workspaces;
       try {
-        await applyPlannedOrder(workspaces, undefined);
+        const current = workspaceRegistry.list();
+        if (Array.isArray(current)) latest = current;
+        else {
+          const error = new Error('workspace list unavailable after pin save');
+          error.name = 'WorkspaceRegistryReadError';
+          report(ERROR_CODES.PIN_FAILED, error);
+        }
       } catch (error) {
-        // Pin state is durable; report the failed order write without undoing it.
-        report(ERROR_CODES.REORDER_FAILED, error);
+        // Fall back to the snapshot read before persistence completed, but
+        // surface the list read failure as documented.
+        report(ERROR_CODES.PIN_FAILED, error);
       }
+      await normalizePinnedBlock(latest);
       return { status: 'pinned', workspace: workspaceView(workspace) };
     }, ERROR_CODES.PIN_FAILED);
     if (!outcome.ok) return { status: outcome.cancelled ? 'unavailable' : 'failed' };
@@ -337,11 +487,13 @@ export function createRecencyController({
       if (signal?.aborted === true) return { status: 'cancelled' };
       const workspaces = workspaceRegistry.list();
       if (!Array.isArray(workspaces)) return { status: 'unavailable' };
+      rememberKnownOrder(workspaces);
       const normalized = normalizePinnedWorkspaceIds(workspaces, pinnedIds);
       const workspace = workspaces.find((candidate) => candidate?.id === workspaceId);
       if (!normalized.includes(workspaceId)) {
         if (workspace === undefined) return { status: 'missing' };
         pinnedIds = normalized;
+        await normalizePinnedBlock(workspaces);
         return { status: 'not-pinned', workspace: workspaceView(workspace) };
       }
       if (signal?.aborted === true) return { status: 'cancelled' };
@@ -353,8 +505,23 @@ export function createRecencyController({
         throw error;
       }
       // savePinned resolved: the pin document is committed. From this point the
-      // in-memory pin set follows unconditionally.
+      // in-memory pin set and remaining pinned block follow unconditionally.
       pinnedIds = nextPinned;
+      let latest = workspaces;
+      try {
+        const current = workspaceRegistry.list();
+        if (Array.isArray(current)) latest = current;
+        else {
+          const error = new Error('workspace list unavailable after unpin save');
+          error.name = 'WorkspaceRegistryReadError';
+          report(ERROR_CODES.PIN_FAILED, error);
+        }
+      } catch (error) {
+        // Fall back to the snapshot read before persistence completed, but
+        // surface the list read failure as documented.
+        report(ERROR_CODES.PIN_FAILED, error);
+      }
+      await normalizePinnedBlock(latest);
       return {
         status: 'unpinned',
         workspace: workspace === undefined ? { id: workspaceId, title: workspaceId, path: '' } : workspaceView(workspace),
@@ -374,12 +541,16 @@ export function createRecencyController({
       return [];
     }
     if (!Array.isArray(workspaces)) return [];
+    rememberKnownOrder(workspaces);
     return normalizePinnedWorkspaceIds(workspaces, pinnedIds);
   };
 
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    wantPinnedNormalize = false;
+    reconcileRecheck = false;
+    reconcileScheduled = false;
     const cancel = cancelStartupRead;
     cancelStartupRead = null;
     if (cancel !== null) cancel();
@@ -388,6 +559,8 @@ export function createRecencyController({
   return {
     start,
     onSessionEvent,
+    onDomainChanged,
+    onSessionCreated,
     dispose,
     pinWorkspace,
     unpinWorkspace,

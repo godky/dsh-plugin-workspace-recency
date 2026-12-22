@@ -15,8 +15,11 @@ function createHost(options = {}) {
   const archived = options.archivedSessionIds === undefined ? [] : [...options.archivedSessionIds];
   const calls = { insertBefore: [], list: 0 };
   const warnings = [];
-  let listeners = [];
+  const listeners = new Map();
   const teardown = [];
+  const emitTo = (eventName, ...args) => {
+    for (const listener of [...(listeners.get(eventName) ?? [])]) listener(...args);
+  };
 
   const registry = {
     list() {
@@ -81,9 +84,13 @@ function createHost(options = {}) {
     sessionController,
     logger: { warn(...args) { warnings.push(args.join(' ')); } },
     on(event, listener) {
-      assert.equal(event, 'session/event');
-      listeners.push(listener);
-      return () => { listeners = listeners.filter((candidate) => candidate !== listener); };
+      const list = listeners.get(event) ?? [];
+      list.push(listener);
+      listeners.set(event, list);
+      return () => {
+        const current = listeners.get(event) ?? [];
+        listeners.set(event, current.filter((candidate) => candidate !== listener));
+      };
     },
     effect(effect) {
       const stop = effect();
@@ -101,9 +108,17 @@ function createHost(options = {}) {
     calls,
     warnings,
     emit(event, session = { id: event?.sessionId ?? 's1' }) {
-      for (const listener of [...listeners]) listener(session, event);
+      emitTo('session/event', session, event);
     },
-    listenerCount: () => listeners.length,
+    emitDomain(change) {
+      emitTo('domain/changed', change);
+    },
+    emitSessionCreated(session = { id: 'new-session' }) {
+      emitTo('session/created', session);
+    },
+    listenerCount: (eventName) => eventName === undefined
+      ? [...listeners.values()].reduce((total, list) => total + list.length, 0)
+      : (listeners.get(eventName)?.length ?? 0),
     dispose() {
       while (teardown.length > 0) {
         const stop = teardown.pop();
@@ -602,7 +617,10 @@ test('dispose removes the listener and aborts an in-flight startup sync without 
     hangingList: true,
   });
   apply(host.ctx);
-  assert.equal(host.listenerCount(), 1);
+  assert.equal(host.listenerCount('session/event'), 1);
+  assert.equal(host.listenerCount('domain/changed'), 1);
+  assert.equal(host.listenerCount('session/created'), 1);
+  assert.equal(host.listenerCount(), 3);
   host.dispose();
   await settle();
   assert.equal(host.listenerCount(), 0);

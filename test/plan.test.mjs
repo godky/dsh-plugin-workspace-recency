@@ -6,7 +6,11 @@ import {
   latestActiveWorkspaceId,
   normalizePinnedWorkspaceIds,
   ownerWorkspaceId,
+  parseWorkspaceOrderChange,
   planWorkspaceOrderMoves,
+  sameWorkspaceOrder,
+  shouldNormalizeWorkspaceOrder,
+  workspaceOrderIdsFromList,
 } from '../src/plan.mjs';
 
 const workspaces = [
@@ -172,4 +176,64 @@ test('planWorkspaceOrderMoves tolerates malformed, duplicated and single-workspa
   assert.deepEqual(planWorkspaceOrderMoves([null, 7, { id: 'x' }], [], 'x'), []);
   assert.deepEqual(planWorkspaceOrderMoves([{ id: 'w1' }, { id: 'w1' }], [], 'w1'), []);
   assert.deepEqual(planWorkspaceOrderMoves([{ id: 'w1' }], ['w1'], 'w1'), []);
+});
+
+
+const globalChange = (workspaceIds, extra = {}) => ({
+  domain: 'workspace',
+  table: '',
+  key: '',
+  operation: 'put',
+  value: { initialized: true, workspaceIds, archivedSessionIds: [], pinnedSessionIds: [], ...extra },
+});
+
+test('parseWorkspaceOrderChange reads only workspace-domain global put snapshots', () => {
+  assert.deepEqual(parseWorkspaceOrderChange(globalChange(['p1', 'u1'])), ['p1', 'u1']);
+  assert.deepEqual(parseWorkspaceOrderChange(globalChange(['a', 'a', 'b'])), ['a', 'b']);
+  assert.deepEqual(parseWorkspaceOrderChange(globalChange([])), []);
+  const malformed = [
+    null,
+    undefined,
+    'x',
+    [],
+    { domain: 'other', table: '', key: '', operation: 'put', value: { workspaceIds: ['a'] } },
+    { domain: 'workspace', table: 'workspaces', key: 'w1', operation: 'put', value: { workspaceIds: ['a'] } },
+    { domain: 'workspace', table: '', key: 'w1', operation: 'put', value: { workspaceIds: ['a'] } },
+    { domain: 'workspace', table: '', key: '', operation: 'deleted' },
+    { domain: 'workspace', table: '', key: '', operation: 'put', value: null },
+    { domain: 'workspace', table: '', key: '', operation: 'put', value: [] },
+    { domain: 'workspace', table: '', key: '', operation: 'put', value: {} },
+    { domain: 'workspace', table: '', key: '', operation: 'put', value: { workspaceIds: 'a' } },
+    { domain: 'workspace', table: '', key: '', operation: 'put', value: { workspaceIds: ['a', ''] } },
+    { domain: 'workspace', table: '', key: '', operation: 'put', value: { workspaceIds: ['a', 2] } },
+  ];
+  for (const change of malformed) {
+    assert.equal(parseWorkspaceOrderChange(change), undefined, JSON.stringify(change));
+  }
+});
+
+test('workspaceOrderIdsFromList extracts valid ids and rejects malformed or duplicated rows', () => {
+  assert.deepEqual(workspaceOrderIdsFromList(workspaces), ['w1', 'w2', 'w3']);
+  assert.deepEqual(workspaceOrderIdsFromList([]), []);
+  assert.equal(workspaceOrderIdsFromList(null), undefined);
+  assert.equal(workspaceOrderIdsFromList([null]), undefined);
+  assert.equal(workspaceOrderIdsFromList([{ id: '' }]), undefined);
+  assert.equal(workspaceOrderIdsFromList([{ id: 'w1' }, { id: 'w1' }]), undefined);
+});
+
+test('sameWorkspaceOrder and shouldNormalizeWorkspaceOrder gate redundant scheduling', () => {
+  assert.equal(sameWorkspaceOrder(['a', 'b'], ['a', 'b']), true);
+  assert.equal(sameWorkspaceOrder(['a', 'b'], ['b', 'a']), false);
+  assert.equal(sameWorkspaceOrder(['a'], ['a', 'b']), false);
+  assert.equal(sameWorkspaceOrder(null, []), false);
+
+  const changed = globalChange(['u0', 'p1', 'u1']);
+  assert.equal(shouldNormalizeWorkspaceOrder(changed, ['p1', 'u1'], ['p1']), true);
+  assert.equal(shouldNormalizeWorkspaceOrder(changed, ['u0', 'p1', 'u1'], ['p1']), false);
+  assert.equal(shouldNormalizeWorkspaceOrder(globalChange(['u0', 'p1', 'p1', 'u1']), ['u0', 'p1', 'u1'], ['p1']), false);
+  assert.equal(shouldNormalizeWorkspaceOrder(changed, ['p1', 'u1'], []), false);
+  assert.equal(shouldNormalizeWorkspaceOrder(changed, ['p1', 'u1'], ['other']), false);
+  assert.equal(shouldNormalizeWorkspaceOrder(globalChange(['p1']), ['p1'], ['p1']), false);
+  assert.equal(shouldNormalizeWorkspaceOrder({ domain: 'workspace', table: 'workspaces', key: 'w1', operation: 'put', value: {} }, null, ['p1']), false);
+  assert.equal(shouldNormalizeWorkspaceOrder(null, null, ['p1']), false);
 });

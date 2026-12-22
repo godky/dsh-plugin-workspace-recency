@@ -94,7 +94,9 @@ export function apply(ctx) {
   });
 
   const mount = () => {
-    const stop = ctx.on('session/event', controller.onSessionEvent);
+    const stopSessionEvent = ctx.on('session/event', controller.onSessionEvent);
+    const stopDomainChanged = ctx.on('domain/changed', controller.onDomainChanged);
+    const stopSessionCreated = ctx.on('session/created', controller.onSessionCreated);
     controller.start();
     const routeFiber = typeof ctx.inject === 'function'
       ? ctx.inject(['connection'], (scope) => {
@@ -110,7 +112,9 @@ export function apply(ctx) {
       : undefined;
     return () => {
       controller.dispose();
-      if (typeof stop === 'function') stop();
+      if (typeof stopSessionEvent === 'function') stopSessionEvent();
+      if (typeof stopDomainChanged === 'function') stopDomainChanged();
+      if (typeof stopSessionCreated === 'function') stopSessionCreated();
       disposeFiber(routeFiber);
     };
   };
